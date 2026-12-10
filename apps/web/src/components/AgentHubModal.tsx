@@ -44,6 +44,7 @@ interface AgentHubModalProps {
   uiTheme: 'dark' | 'light';
   settings: SettingsDto;
   activeProjectSlug: string | null;
+  activePipelineId?: string | null;
   onClose: () => void;
   onSaveSettings: (next: SettingsDto) => Promise<void>;
   onNotify: (msg: string, level?: 'info' | 'success' | 'error') => void;
@@ -52,12 +53,15 @@ interface AgentHubModalProps {
 type HubTab = 'connect' | 'skill' | 'tools';
 
 const STAGE_LABEL: Record<string, string> = {
-  project: '项目',
+  project: '多流水线工程',
+  template: '模板与模块库',
+  pipeline: '流水线编排',
+  run: '异步调度执行',
+  assets: '共享素材库',
+  safety: 'Git 快照回退',
   script: '口播 & TTS',
-  assets: '素材工坊',
   storyboard: '分镜门禁',
   render: '异步渲染',
-  safety: '版本回退',
 };
 
 export const AgentHubModal: React.FC<AgentHubModalProps> = ({
@@ -65,6 +69,7 @@ export const AgentHubModal: React.FC<AgentHubModalProps> = ({
   uiTheme,
   settings,
   activeProjectSlug,
+  activePipelineId,
   onClose,
   onSaveSettings,
   onNotify,
@@ -226,8 +231,9 @@ export const AgentHubModal: React.FC<AgentHubModalProps> = ({
   const handleCopyProjectPrompt = async () => {
     if (!activeProjectSlug) return;
     try {
+      const pid = encodeURIComponent(activePipelineId || 'default');
       const res = await apiRequest<{ prompt: string }>(
-        `/api/projects/${encodeURIComponent(activeProjectSlug)}/ai/agent-context`,
+        `/api/projects/${encodeURIComponent(activeProjectSlug)}/pipelines/${pid}/workspace/ai/agent-context`,
       );
       await copyText(
         'prompt',
@@ -264,8 +270,8 @@ export const AgentHubModal: React.FC<AgentHubModalProps> = ({
       }
       description={
         isZh
-          ? '11 个强校验确定性 MCP 工具 + 5 阶段 Code-as-Video Skill 编导规范'
-          : '11 validated MCP tools + 5-stage Code-as-Video Skill SOP with CLI fallback'
+          ? '8 个统一模块化流水线 MCP 工具 + 5 项实时工程资源 + Skill 编导规范'
+          : '8 unified modular pipeline MCP tools + 5 live project resources + Skill SOP'
       }
       headerExtra={
         <SegmentedTabs
@@ -690,8 +696,8 @@ export const AgentHubModal: React.FC<AgentHubModalProps> = ({
                   </span>
                 </div>
                 <div className="text-[11.5px] text-text-muted mt-0.5">
-                  指导外部 Agent 按 5 阶段 SOP 撰写口播、产出 16:9 素材并通过{' '}
-                  <code className="font-mono text-text-secondary">coodance_import_asset</code> 入库。
+                  指导外部 Agent 编排多流水线 DAG、管理口播与分镜并通过{' '}
+                  <code className="font-mono text-text-secondary">coodance_manage_assets</code> 入库共享素材。
                 </div>
               </div>
 
@@ -847,6 +853,23 @@ export const AgentHubModal: React.FC<AgentHubModalProps> = ({
                     checked={mcpDraft.allowPaidTtsFromAgent}
                     onCheckedChange={(checked) =>
                       setMcpDraft({ ...mcpDraft, allowPaidTtsFromAgent: checked })
+                    }
+                  />
+                </div>
+
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-text-primary">
+                      允许 Agent 触发付费 AI 生图 / 生视频
+                    </div>
+                    <div className="text-[11px] text-text-muted mt-0.5">
+                      默认关闭以防外部 Agent 误刷 AI 素材费用（关闭时自动降级离线 SVG / FFmpeg 兜底）。
+                    </div>
+                  </div>
+                  <StudioSwitch
+                    checked={Boolean(mcpDraft.allowPaidAiMediaFromAgent)}
+                    onCheckedChange={(checked) =>
+                      setMcpDraft({ ...mcpDraft, allowPaidAiMediaFromAgent: checked })
                     }
                   />
                 </div>

@@ -2,15 +2,17 @@ import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import chokidar, { FSWatcher } from 'chokidar';
-import { ProgressEvent } from '@coodance/core';
+import { PipelineRunEvent, ProgressEvent } from '@coodance/core';
 
 export type WsMessage =
   | { type: 'connected'; timestamp: string }
   | { type: 'progress'; payload: ProgressEvent }
+  | { type: 'pipeline-event'; payload: PipelineRunEvent }
   | {
       type: 'file-changed';
       payload: {
         projectSlug: string;
+        pipelineId?: string;
         relativePath: string;
         event: string;
         timestamp: string;
@@ -68,6 +70,13 @@ export class StudioEventHub {
     });
   }
 
+  emitPipelineEvent(event: PipelineRunEvent): void {
+    this.broadcast({
+      type: 'pipeline-event',
+      payload: event,
+    });
+  }
+
   watchWorkspace(workspaceDir: string): void {
     const resolved = path.resolve(workspaceDir);
     if (this.watchedWorkspace === resolved && this.watcher) {
@@ -82,12 +91,14 @@ export class StudioEventHub {
     this.watchedWorkspace = resolved;
     this.watcher = chokidar.watch(resolved, {
       ignoreInitial: true,
-      depth: 4,
+      depth: 6,
       ignored: [
         /(^|[/\\])\.git([/\\]|$)/,
         /(^|[/\\])cache([/\\]|$)/,
+        /(^|[/\\])runs([/\\]|$)/,
         /(^|[/\\])node_modules([/\\]|$)/,
-        /\.tmp\./,
+        /state\.json$/,
+        /\.tmp([.-]|$)/,
       ],
     });
 
@@ -97,6 +108,8 @@ export class StudioEventHub {
       if (segments.length < 2) return;
       const projectSlug = segments[0];
       const innerPath = segments.slice(1).join('/');
+      const pipelineId =
+        segments[1] === 'pipelines' && segments.length >= 3 ? segments[2] : undefined;
 
       const key = `${projectSlug}:${innerPath}`;
       const prev = this.debounceTimers.get(key);
@@ -108,12 +121,13 @@ export class StudioEventHub {
           type: 'file-changed',
           payload: {
             projectSlug,
+            pipelineId,
             relativePath: innerPath,
             event,
             timestamp: new Date().toISOString(),
           },
         });
-      }, 250);
+      }, 280);
       this.debounceTimers.set(key, timer);
     };
 

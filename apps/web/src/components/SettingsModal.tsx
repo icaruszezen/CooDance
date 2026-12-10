@@ -55,6 +55,37 @@ const DEFAULT_UPDATE_SETTINGS: SettingsDto['update'] = {
   skippedVersion: '',
 };
 
+const DEFAULT_AI_MEDIA: NonNullable<SettingsDto['aiMedia']> = {
+  image: {
+    defaultAdapter: 'openai-compatible',
+    openai: { baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-image-1' },
+    volcArk: {
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      apiKey: '',
+      model: 'doubao-seedream-3-0-t2i-250415',
+    },
+  },
+  video: {
+    defaultAdapter: 'volc-ark',
+    volcArk: {
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      apiKey: '',
+      model: 'doubao-seedance-1-0-lite-t2v-250428',
+    },
+    genericRest: {
+      submitUrl: '',
+      statusUrlTemplate: '',
+      apiKey: '',
+      model: '',
+      taskIdPath: 'id',
+      statusPath: 'status',
+      videoUrlPath: 'content.video_url',
+      doneStatusValue: 'succeeded',
+      failedStatusValue: 'failed',
+    },
+  },
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   lang,
   settings,
@@ -69,6 +100,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draft, setDraft] = useState<SettingsDto>(() => {
     const cloned = structuredClone(settings);
     cloned.update = { ...DEFAULT_UPDATE_SETTINGS, ...(cloned.update || {}) };
+    cloned.aiMedia = {
+      image: {
+        ...DEFAULT_AI_MEDIA.image,
+        ...(cloned.aiMedia?.image || {}),
+        openai: { ...DEFAULT_AI_MEDIA.image.openai, ...(cloned.aiMedia?.image?.openai || {}) },
+        volcArk: { ...DEFAULT_AI_MEDIA.image.volcArk, ...(cloned.aiMedia?.image?.volcArk || {}) },
+      },
+      video: {
+        ...DEFAULT_AI_MEDIA.video,
+        ...(cloned.aiMedia?.video || {}),
+        volcArk: { ...DEFAULT_AI_MEDIA.video.volcArk, ...(cloned.aiMedia?.video?.volcArk || {}) },
+        genericRest: {
+          ...DEFAULT_AI_MEDIA.video.genericRest,
+          ...(cloned.aiMedia?.video?.genericRest || {}),
+        },
+      },
+    };
+    cloned.pipeline = {
+      maxConcurrentPipelines: cloned.pipeline?.maxConcurrentPipelines ?? 4,
+      maxConcurrentRenders: cloned.pipeline?.maxConcurrentRenders ?? 2,
+      defaultTheme: cloned.pipeline?.defaultTheme ?? 'obsidian-studio',
+    };
     return cloned;
   });
   const [saving, setSaving] = useState(false);
@@ -116,6 +169,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setStoredToken('');
       }
       onClose();
+    } catch {
+      // Keep modal open; App.handleSaveSettings displays the error toast
     } finally {
       setSaving(false);
     }
@@ -289,10 +344,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* Optional AI Storyboard Assistant */}
+        {/* Optional AI LLM (Script Writer & Storyboard Planner) */}
         <section className="pt-4 border-t border-border-subtle flex flex-col gap-2.5">
           <div className="text-[12px] font-semibold text-text-primary">
-            {isZh ? '可选：AI 分镜自动编排 (OpenAI 兼容接口)' : 'Optional: AI Storyboard (OpenAI Compatible)'}
+            {isZh
+              ? 'AI 文案生成与智能分镜编排 (OpenAI 兼容 LLM)'
+              : 'AI Script & Storyboard LLM (OpenAI Compatible)'}
           </div>
           <div className="grid grid-cols-3 gap-2.5">
             <div>
@@ -301,7 +358,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 compact
                 mono
                 value={draft.ai.baseUrl}
-                onChange={(e) => setDraft({ ...draft, ai: { ...draft.ai, baseUrl: e.target.value } })}
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  setDraft({
+                    ...draft,
+                    ai: {
+                      ...draft.ai,
+                      baseUrl: nextUrl,
+                      profiles: (draft.ai.profiles || []).map((p) =>
+                        p.id === 'default' ? { ...p, baseUrl: nextUrl } : p,
+                      ),
+                    },
+                  });
+                }}
               />
             </div>
             <div>
@@ -312,7 +381,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="password"
                 placeholder="sk-..."
                 value={draft.ai.apiKey}
-                onChange={(e) => setDraft({ ...draft, ai: { ...draft.ai, apiKey: e.target.value } })}
+                onChange={(e) => {
+                  const nextKey = e.target.value;
+                  setDraft({
+                    ...draft,
+                    ai: {
+                      ...draft.ai,
+                      apiKey: nextKey,
+                      profiles: (draft.ai.profiles || []).map((p) =>
+                        p.id === 'default' ? { ...p, apiKey: nextKey } : p,
+                      ),
+                    },
+                  });
+                }}
               />
             </div>
             <div>
@@ -321,11 +402,204 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 compact
                 mono
                 value={draft.ai.model}
-                onChange={(e) => setDraft({ ...draft, ai: { ...draft.ai, model: e.target.value } })}
+                onChange={(e) => {
+                  const nextModel = e.target.value;
+                  setDraft({
+                    ...draft,
+                    ai: {
+                      ...draft.ai,
+                      model: nextModel,
+                      profiles: (draft.ai.profiles || []).map((p) =>
+                        p.id === 'default' ? { ...p, model: nextModel } : p,
+                      ),
+                    },
+                  });
+                }}
               />
             </div>
           </div>
         </section>
+
+        {/* AI Image & Video Generation Providers */}
+        {draft.aiMedia ? (
+          <section className="pt-4 border-t border-border-subtle flex flex-col gap-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px] font-semibold text-text-primary">
+                {isZh
+                  ? 'AI 素材生成模块 (生图 Seedream/OpenAI · 生视频 Seedance/REST)'
+                  : 'AI Media Providers (Image & Video Generation)'}
+              </span>
+              <span className="text-[11px] text-text-muted">
+                {isZh ? '未填密钥时自动使用离线 SVG / FFmpeg 兜底' : 'Offline fallback when key is empty'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>{isZh ? '默认 AI 生图适配器' : 'Default Image Adapter'}</FieldLabel>
+                <StudioSelect
+                  compact
+                  value={draft.aiMedia.image.defaultAdapter}
+                  onValueChange={(v) =>
+                    setDraft({
+                      ...draft,
+                      aiMedia: {
+                        ...draft.aiMedia!,
+                        image: {
+                          ...draft.aiMedia!.image,
+                          defaultAdapter: v as NonNullable<SettingsDto['aiMedia']>['image']['defaultAdapter'],
+                        },
+                      },
+                    })
+                  }
+                  options={[
+                    { value: 'openai-compatible', label: 'OpenAI Images 兼容' },
+                    { value: 'volc-ark', label: '火山方舟 Seedream' },
+                    { value: 'local-fallback', label: '离线程序化视觉插画' },
+                  ]}
+                />
+              </div>
+              <div>
+                <FieldLabel>{isZh ? '默认 AI 生视频适配器' : 'Default Video Adapter'}</FieldLabel>
+                <StudioSelect
+                  compact
+                  value={draft.aiMedia.video.defaultAdapter}
+                  onValueChange={(v) =>
+                    setDraft({
+                      ...draft,
+                      aiMedia: {
+                        ...draft.aiMedia!,
+                        video: {
+                          ...draft.aiMedia!.video,
+                          defaultAdapter: v as NonNullable<SettingsDto['aiMedia']>['video']['defaultAdapter'],
+                        },
+                      },
+                    })
+                  }
+                  options={[
+                    { value: 'volc-ark', label: '火山方舟 Seedance' },
+                    { value: 'generic-async-rest', label: '通用异步 REST 轮询' },
+                    { value: 'local-fallback', label: '离线 FFmpeg 动态片段' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <FieldLabel>{isZh ? '火山方舟 API Key (图/视频)' : 'Volcengine Ark Key'}</FieldLabel>
+                <StudioInput
+                  compact
+                  mono
+                  type="password"
+                  placeholder="ark-..."
+                  value={draft.aiMedia.image.volcArk.apiKey}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aiMedia: {
+                        ...draft.aiMedia!,
+                        image: {
+                          ...draft.aiMedia!.image,
+                          volcArk: { ...draft.aiMedia!.image.volcArk, apiKey: e.target.value },
+                        },
+                        video: {
+                          ...draft.aiMedia!.video,
+                          volcArk: { ...draft.aiMedia!.video.volcArk, apiKey: e.target.value },
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div>
+                <FieldLabel>{isZh ? 'Seedream 生图模型' : 'Seedream Model'}</FieldLabel>
+                <StudioInput
+                  compact
+                  mono
+                  value={draft.aiMedia.image.volcArk.model}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aiMedia: {
+                        ...draft.aiMedia!,
+                        image: {
+                          ...draft.aiMedia!.image,
+                          volcArk: { ...draft.aiMedia!.image.volcArk, model: e.target.value },
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div>
+                <FieldLabel>{isZh ? 'Seedance 生视频模型' : 'Seedance Model'}</FieldLabel>
+                <StudioInput
+                  compact
+                  mono
+                  value={draft.aiMedia.video.volcArk.model}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aiMedia: {
+                        ...draft.aiMedia!,
+                        video: {
+                          ...draft.aiMedia!.video,
+                          volcArk: { ...draft.aiMedia!.video.volcArk, model: e.target.value },
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {draft.pipeline ? (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <FieldLabel>{isZh ? '同工程最大并发流水线数' : 'Max Concurrent Pipelines'}</FieldLabel>
+                  <StudioInput
+                    compact
+                    mono
+                    type="number"
+                    min={1}
+                    max={16}
+                    value={String(draft.pipeline.maxConcurrentPipelines)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        pipeline: {
+                          ...draft.pipeline!,
+                          maxConcurrentPipelines: Math.max(1, Number(e.target.value) || 4),
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{isZh ? 'Remotion 最大并发渲染槽位' : 'Max Concurrent Renders'}</FieldLabel>
+                  <StudioInput
+                    compact
+                    mono
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={String(draft.pipeline.maxConcurrentRenders)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        pipeline: {
+                          ...draft.pipeline!,
+                          maxConcurrentRenders: Math.max(1, Number(e.target.value) || 2),
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
 
         {/* Self-hosted Web Access Token */}
         <section className="pt-4 border-t border-border-subtle flex flex-col gap-2">
@@ -454,6 +728,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setDraft({
                     ...draft,
                     mcp: { ...draft.mcp, allowPaidTtsFromAgent: checked },
+                  })
+                }
+              />
+            </div>
+
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-text-primary">
+                  {isZh ? '允许外部 Agent 调用付费 AI 生图 / 生视频' : 'Allow Paid AI Image/Video from Agent'}
+                </div>
+                <div className="text-[11px] text-text-muted mt-0.5">
+                  {isZh
+                    ? '默认关闭以防外部 Agent 误刷 AI 素材费用（关闭时自动降级离线 SVG / FFmpeg 兜底）'
+                    : 'Disabled by default to prevent accidental AI media billing (uses offline fallback)'}
+                </div>
+              </div>
+              <StudioSwitch
+                checked={Boolean(draft.mcp?.allowPaidAiMediaFromAgent)}
+                onCheckedChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    mcp: { ...draft.mcp, allowPaidAiMediaFromAgent: checked },
                   })
                 }
               />

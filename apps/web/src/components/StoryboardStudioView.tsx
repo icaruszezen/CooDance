@@ -142,7 +142,7 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
     if (workspace.editPlan?.scenes?.length) {
       setSelection((prev) => prev || { kind: 'scene', id: workspace.editPlan!.scenes[0].id });
     }
-  }, [workspace.summary.slug, workspace.editPlanRaw]);
+  }, [workspace.summary.slug, workspace.pipelineId, workspace.editPlanRaw]);
 
   useEffect(() => {
     if (!pendingTrimPick || !plan) return;
@@ -231,7 +231,8 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
     if (!toSave) return;
     setSaving(true);
     try {
-      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/edit-plan`, {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
+      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/edit-plan`, {
         method: 'PUT',
         body: JSON.stringify({ editPlan: toSave }),
       });
@@ -272,8 +273,9 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
   const handleAiStoryboard = async () => {
     setBusyAi(true);
     try {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       const res = await apiRequest<{ editPlan: EditPlan; note: string }>(
-        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/ai/storyboard`,
+        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/ai/storyboard`,
         {
           method: 'POST',
           body: JSON.stringify({ theme: plan?.theme || 'obsidian-studio' }),
@@ -290,8 +292,9 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
 
   const handleCopyAgentContext = async () => {
     try {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       const res = await apiRequest<{ prompt: string }>(
-        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/ai/agent-context`,
+        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/ai/agent-context`,
       );
       await navigator.clipboard.writeText(res.prompt);
       setCopiedAgent(true);
@@ -310,8 +313,9 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
   const handleValidatePlan = async () => {
     if (!plan) return;
     try {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       const res = await apiRequest<EditPlanValidationResultDto>(
-        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/edit-plan/validate`,
+        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/edit-plan/validate`,
         {
           method: 'POST',
           body: JSON.stringify({ editPlan: plan }),
@@ -343,8 +347,9 @@ export const StoryboardStudioView: React.FC<StoryboardStudioViewProps> = ({
       if (dirty && plan) {
         await handleSavePlan(plan);
       }
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       const res = await apiRequest<{ studioUrl?: string }>(
-        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/sync-studio`,
+        `/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/sync-studio`,
         {
           method: 'POST',
           body: JSON.stringify({ launch: false }),

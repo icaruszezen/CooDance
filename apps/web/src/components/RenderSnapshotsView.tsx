@@ -97,9 +97,10 @@ export const RenderSnapshotsView: React.FC<RenderSnapshotsViewProps> = ({
   const handleRender = async () => {
     setRendering(true);
     try {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       const res = await apiRequest<{
         result: { relativePath: string; width: number; height: number; fps: number };
-      }>(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/render`, {
+      }>(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/render`, {
         method: 'POST',
         body: JSON.stringify({
           preset,
@@ -509,22 +510,24 @@ export const RenderSnapshotsView: React.FC<RenderSnapshotsViewProps> = ({
 
                     <div className="flex flex-wrap gap-1.5">
                       {(() => {
-                        const priority: Record<string, number> = {
-                          'edit_plan.json': 0,
-                          'script.txt': 1,
-                          'build/audio_timeline.json': 2,
-                          'build/subtitles.srt': 3,
-                          'build/assets_manifest.json': 4,
-                          'project.json': 5,
+                        const filePriority = (file: string): number => {
+                          if (file === 'project.json') return 0;
+                          if (file.endsWith('/pipeline.json') || file === 'pipeline.json') return 1;
+                          if (file.endsWith('/edit_plan.json') || file === 'edit_plan.json') return 2;
+                          if (file.endsWith('/script.txt') || file === 'script.txt') return 3;
+                          if (file.endsWith('/audio_timeline.json') || file === 'build/audio_timeline.json') return 4;
+                          if (file.endsWith('/subtitles.srt') || file === 'build/subtitles.srt') return 5;
+                          if (file === 'build/assets_manifest.json') return 6;
+                          return 100;
                         };
                         return diffData.files
                           .filter((f) => f !== 'SNAPSHOTS.md' && f !== '.gitignore')
                           .slice()
                           .sort(
                             (a, b) =>
-                              (priority[a] ?? 100) - (priority[b] ?? 100) || a.localeCompare(b),
+                              filePriority(a) - filePriority(b) || a.localeCompare(b),
                           )
-                          .slice(0, 10)
+                          .slice(0, 12)
                           .map((file) => (
                             <Button
                               key={file}

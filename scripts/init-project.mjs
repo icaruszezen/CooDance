@@ -2,23 +2,38 @@
 import {
   initProject,
   loadSettings,
+  resolvePipelinePaths,
   seedDemoProject,
 } from '@coodance/core';
 
 const args = process.argv.slice(2);
-const isDemo = args.includes('--demo');
-const readFlag = (flag) => {
-  const idx = args.indexOf(flag);
-  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
-};
-const title = readFlag('--title');
-const providerArg = readFlag('--provider');
-const voiceArg = readFlag('--voice');
-const speedArg = readFlag('--speed');
-const flagValues = new Set([title, providerArg, voiceArg, speedArg].filter(Boolean));
-const slug =
-  args.find((a) => !a.startsWith('--') && !flagValues.has(a)) ||
-  (isDemo ? 'demo-coodance-launch' : '');
+let isDemo = false;
+let title;
+let providerArg;
+let voiceArg;
+let speedArg;
+let slug = '';
+
+for (let i = 0; i < args.length; i++) {
+  const tok = args[i];
+  if (tok === '--demo') {
+    isDemo = true;
+  } else if (tok === '--title' && i + 1 < args.length) {
+    title = args[++i];
+  } else if (tok === '--provider' && i + 1 < args.length) {
+    providerArg = args[++i];
+  } else if (tok === '--voice' && i + 1 < args.length) {
+    voiceArg = args[++i];
+  } else if (tok === '--speed' && i + 1 < args.length) {
+    speedArg = args[++i];
+  } else if (!tok.startsWith('--') && !slug) {
+    slug = tok;
+  }
+}
+
+if (!slug && isDemo) {
+  slug = 'demo-coodance-launch';
+}
 
 if (!slug) {
   console.error(
@@ -55,7 +70,9 @@ const paths = isDemo
     })
   : await initProject(settings.workspaceDir, slug, { title });
 
+const defaultPipePaths = resolvePipelinePaths(paths, 'default');
 console.log(`✔ Project initialized at: ${paths.root}`);
-console.log(`  - script.txt:     ${paths.scriptFile}`);
-console.log(`  - edit_plan.json: ${paths.editPlanFile}`);
+console.log(`  - pipeline.json:  ${defaultPipePaths.pipelineFile}`);
+console.log(`  - script.txt:     ${defaultPipePaths.scriptFile}`);
+console.log(`  - edit_plan.json: ${defaultPipePaths.editPlanFile}`);
 console.log(`  - assets/:        ${paths.assetsDir}`);

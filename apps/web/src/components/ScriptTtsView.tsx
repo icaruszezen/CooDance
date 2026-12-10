@@ -99,7 +99,7 @@ export const ScriptTtsView: React.FC<ScriptTtsViewProps> = ({
     setScriptText(workspace.script);
     setDirty(false);
     setActiveSentenceId(null);
-  }, [workspace.summary.slug, workspace.script]);
+  }, [workspace.summary.slug, workspace.pipelineId, workspace.script]);
 
   const scriptStats = useMemo(() => {
     const lines = scriptText.replace(/\r\n/g, '\n').split('\n');
@@ -121,7 +121,8 @@ export const ScriptTtsView: React.FC<ScriptTtsViewProps> = ({
   const handleSave = async () => {
     setSaving(true);
     try {
-      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/script`, {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
+      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/script`, {
         method: 'PUT',
         body: JSON.stringify({ script: scriptText }),
       });
@@ -137,14 +138,15 @@ export const ScriptTtsView: React.FC<ScriptTtsViewProps> = ({
   const handleRunTts = async () => {
     setRunningTts(true);
     try {
+      const pid = encodeURIComponent(workspace.pipelineId || 'default');
       if (dirty) {
-        await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/script`, {
+        await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/script`, {
           method: 'PUT',
           body: JSON.stringify({ script: scriptText }),
         });
         setDirty(false);
       }
-      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/tts`, {
+      await apiRequest(`/api/projects/${encodeURIComponent(workspace.summary.slug)}/pipelines/${pid}/workspace/tts`, {
         method: 'POST',
         body: JSON.stringify({
           provider,
@@ -395,7 +397,12 @@ export const ScriptTtsView: React.FC<ScriptTtsViewProps> = ({
                     </div>
 
                     <a
-                      href={projectFileUrl(workspace.summary.slug, 'build/subtitles.srt', true)}
+                      href={projectFileUrl(
+                        workspace.summary.slug,
+                        timeline.subtitlesFile ||
+                          `pipelines/${workspace.pipelineId || 'default'}/workspace/build/subtitles.srt`,
+                        true,
+                      )}
                       download
                       className="inline-flex items-center gap-1 h-6 px-2 rounded-[5px] bg-elevated border border-border-subtle hover:bg-hover hover:border-border-strong text-[11px] font-medium text-text-primary no-underline transition-colors"
                     >

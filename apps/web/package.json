@@ -19,6 +19,7 @@
     "@coodance/remotion": "*",
     "@lezer/highlight": "^1.2.5",
     "@remotion/player": "4.0.414",
+    "@xyflow/react": "^13.0.3",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "lucide-react": "^0.511.0",

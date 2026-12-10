@@ -11,13 +11,14 @@ import {
   AgentClientId,
   AppSettings,
   AssetsManifest,
-  AudioTimeline,
   BUILTIN_UPDATE_MIRRORS,
   EditPlan,
   ImportAssetOptions,
   InstallAgentOptions,
   LOTTIE_PRESETS,
-  RenderJobManager,
+  MODULE_CATEGORIES,
+  PipelineGraph,
+  PipelineRunner,
   SFX_PRESETS,
   SfxPresetId,
   UpdateCheckResult,
@@ -26,37 +27,58 @@ import {
   buildSkillZipBuffer,
   checkFfmpegHealth,
   checkForUpdates,
+  createProjectPipeline,
   createProjectSnapshot,
+  defaultModuleRegistry,
+  deleteCustomTemplate,
+  deleteProjectPipeline,
+  duplicateProjectPipeline,
+  ensureProjectMigrated,
+  exportPipelineToDsl,
   fetchAndSaveLogo,
   fetchAndSaveLottie,
   generateAiEditPlan,
   generateProjectSfx,
   getAgentIntegrationInfo,
   getAppVersion,
+  getPipelineGraph,
+  getPipelineWorkspaceData,
+  getProjectAllPipelineGraphs,
   getProjectSummary,
   getSnapshotDiff,
+  getTemplateById,
   importProjectAsset,
+  importTemplateFromDsl,
   initProject,
   inspectProjectAssets,
   installAgentIntegration,
+  listAllTemplates,
   listProjectSnapshots,
   listProjects,
+  loadProjectManifest,
   loadSettings,
   maskSettingsForClient,
   probeUpdateMirrors,
   readSkillBundleFiles,
   renderProjectVideo,
+  resolveLlmProfile,
   resolveProjectPaths,
   resolveRemotionPackageDir,
   resolveSafeProjectFile,
   restoreProjectSnapshot,
   runTtsPipeline,
+  sanitizePipelineId,
+  saveCustomTemplate,
+  savePipelineGraph,
   saveSettings,
+  scopePathsToPipeline,
   searchLocalLogos,
   seedDemoProject,
+  snapshotTagExists,
   syncProjectForRemotionStudio,
   uninstallAgentIntegration,
   validateEditPlan,
+  validatePipelineGraph,
 } from '@coodance/core';
 import {
   COODANCE_MCP_RESOURCES_CATALOG,
@@ -124,6 +146,15 @@ function resolveDefaultWebDist(): string | null {
   return null;
 }
 
+function readAssetsManifestSafe(filePath: string): AssetsManifest | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as AssetsManifest;
+  } catch {
+    return null;
+  }
+}
+
 export async function startStudioServer(
   options: StartServerOptions = {},
 ): Promise<RunningStudioServer> {
@@ -138,7 +169,28 @@ export async function startStudioServer(
   const httpServer = http.createServer(app);
   const hub = new StudioEventHub(httpServer, () => settings.security.webAccessToken || '');
   hub.watchWorkspace(settings.workspaceDir);
-  const renderJobManager = new RenderJobManager();
+
+  const pipelineRunner = new PipelineRunner(defaultModuleRegistry);
+  const unsubscribeRunner = pipelineRunner.subscribe((ev) => {
+    hub.emitPipelineEvent(ev);
+    hub.emitProgress({
+      jobId: ev.runId,
+      projectSlug: ev.projectSlug,
+      pipelineId: ev.pipelineId,
+      runId: ev.runId,
+      nodeId: ev.nodeId,
+      kind: 'pipeline',
+      stage: ev.stage || ev.type,
+      progress:
+        typeof ev.progress === 'number'
+          ? ev.progress
+          : ev.type === 'run-completed' || ev.type === 'run-failed' || ev.type === 'run-cancelled'
+            ? 1
+            : 0.4,
+      message: ev.message,
+      level: ev.level || (ev.type.includes('failed') ? 'error' : ev.type.includes('completed') ? 'success' : 'info'),
+    });
+  });
 
   let studioProc: ChildProcess | null = null;
   let actualPortRef = 0;
@@ -170,14 +222,15 @@ export async function startStudioServer(
     return headerToken === required || queryToken === required;
   };
 
-  // Mount Streamable HTTP MCP endpoint (/mcp) sharing settings, auth, render jobs, and live WS progress
+  // Mount Streamable HTTP MCP endpoint (/mcp) sharing settings, auth, and live pipelineRunner.
+  // Note: pipelineRunner.subscribe() above already broadcasts all pipeline/progress events to hub,
+  // so we intentionally omit duplicate onPipelineEvent/onProgress callbacks here.
   const mcpHttp = mountCoodanceMcpHttp(app, {
     path: '/mcp',
     getSettings: () => settings,
-    renderJobManager,
+    pipelineRunner,
     isEnabled: () => settings.mcp.enabled,
     authorize: isAuthorizedRequest,
-    onProgress: (ev) => hub.emitProgress(ev),
   });
 
   // Optional access token middleware for self-hosted Web mode
@@ -198,11 +251,13 @@ export async function startStudioServer(
     res.json({
       ok: true,
       version: appVersion,
+      architecture: 'v2-modular-pipeline',
       platform: process.platform,
       arch: process.arch,
       nodeVersion: process.version,
       workspaceDir: settings.workspaceDir,
       authRequired: Boolean(settings.security.webAccessToken),
+      activePipelineRuns: pipelineRunner.getActiveRunCount(),
       mcp: {
         enabled: settings.mcp.enabled,
         endpoint: '/mcp',
@@ -224,42 +279,7 @@ export async function startStudioServer(
   app.put('/api/settings', async (req, res) => {
     try {
       const incoming = req.body as Partial<AppSettings>;
-      // Preserve existing secrets if frontend sends masked placeholder
-      const sanitized: Partial<AppSettings> = {
-        ...incoming,
-        tts: incoming.tts
-          ? {
-              ...incoming.tts,
-              doubao: incoming.tts.doubao
-                ? {
-                    ...incoming.tts.doubao,
-                    accessToken:
-                      incoming.tts.doubao.accessToken === '••••••••'
-                        ? settings.tts.doubao.accessToken
-                        : incoming.tts.doubao.accessToken,
-                  }
-                : settings.tts.doubao,
-            }
-          : undefined,
-        ai: incoming.ai
-          ? {
-              ...incoming.ai,
-              apiKey:
-                incoming.ai.apiKey === '••••••••' ? settings.ai.apiKey : incoming.ai.apiKey,
-            }
-          : undefined,
-        security: incoming.security
-          ? {
-              ...incoming.security,
-              webAccessToken:
-                incoming.security.webAccessToken === '••••••••'
-                  ? settings.security.webAccessToken
-                  : incoming.security.webAccessToken,
-            }
-          : undefined,
-      };
-
-      settings = saveSettings(sanitized);
+      settings = saveSettings(incoming);
       fs.mkdirSync(settings.workspaceDir, { recursive: true });
       hub.watchWorkspace(settings.workspaceDir);
       const ffmpeg = await checkFfmpegHealth(settings.ffmpeg);
@@ -269,7 +289,7 @@ export async function startStudioServer(
     }
   });
 
-  // 2.5 Auto-Update Status, Version Check & China Mirror Latency Probe (Web / Shared)
+  // 2.5 Auto-Update Status, Version Check & Mirror Probe
   app.get('/api/update/status', (_req, res) => {
     res.json({
       currentVersion: appVersion,
@@ -363,7 +383,90 @@ export async function startStudioServer(
     }
   });
 
-  // 3. Projects CRUD
+  // 3. Module Catalog & Pipeline Templates
+  app.get('/api/modules/catalog', (_req, res) => {
+    res.json({
+      categories: MODULE_CATEGORIES,
+      modules: defaultModuleRegistry.listCatalog(),
+    });
+  });
+
+  app.get('/api/templates', (_req, res) => {
+    try {
+      res.json({ templates: listAllTemplates() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/templates/:templateId', (req, res) => {
+    const tpl = getTemplateById(req.params.templateId);
+    if (!tpl) {
+      res.status(404).json({ error: 'Template not found' });
+      return;
+    }
+    res.json({ template: tpl });
+  });
+
+  app.post('/api/templates', async (req, res) => {
+    try {
+      const body = req.body as {
+        name: string;
+        nameEn?: string;
+        description?: string;
+        tags?: string[];
+        icon?: string;
+        projectSlug?: string;
+        pipelineId?: string;
+        graph?: PipelineGraph;
+      };
+
+      let graph = body.graph;
+      if (!graph && body.projectSlug && body.pipelineId) {
+        const paths = resolveProjectPaths(settings.workspaceDir, body.projectSlug);
+        await ensureProjectMigrated(paths);
+        graph = getPipelineGraph(paths, body.pipelineId);
+      }
+
+      if (!graph) {
+        res.status(400).json({ error: 'Provide either `graph` or (`projectSlug` + `pipelineId`).' });
+        return;
+      }
+
+      const template = saveCustomTemplate({
+        name: body.name || graph.name,
+        nameEn: body.nameEn,
+        description: body.description,
+        tags: body.tags,
+        icon: body.icon,
+        graph,
+      });
+      res.status(201).json({ template, templates: listAllTemplates() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/templates/import-dsl', (req, res) => {
+    try {
+      const { dsl, name } = req.body as { dsl: string | unknown; name?: string };
+      const template = importTemplateFromDsl(dsl, name);
+      res.status(201).json({ template, templates: listAllTemplates() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete('/api/templates/:templateId', (req, res) => {
+    try {
+      const ok = deleteCustomTemplate(req.params.templateId);
+      res.json({ ok, templates: listAllTemplates() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // 4. Multi-Pipeline Projects CRUD
   app.get('/api/projects', async (_req, res) => {
     try {
       const projects = await listProjects(settings.workspaceDir);
@@ -375,10 +478,13 @@ export async function startStudioServer(
 
   app.post('/api/projects', async (req, res) => {
     try {
-      const { slug, title, theme, demo } = req.body as {
+      const { slug, title, description, theme, templateId, pipelineName, demo } = req.body as {
         slug?: string;
         title?: string;
+        description?: string;
         theme?: EditPlan['theme'];
+        templateId?: string;
+        pipelineName?: string;
         demo?: boolean;
       };
       const targetSlug = slug?.trim() || (demo ? 'demo-coodance-launch' : `video-${Date.now()}`);
@@ -399,11 +505,16 @@ export async function startStudioServer(
               doubaoEndpoint: settings.tts.doubao.endpoint,
             }
           : undefined;
+
       const paths = demo
-        ? await seedDemoProject(settings.workspaceDir, targetSlug, settings.ffmpeg, {
-            tts: demoTts,
-          })
-        : await initProject(settings.workspaceDir, targetSlug, { title, theme });
+        ? await seedDemoProject(settings.workspaceDir, targetSlug, settings.ffmpeg, { tts: demoTts })
+        : await initProject(settings.workspaceDir, targetSlug, {
+            title,
+            description,
+            theme,
+            templateId,
+            pipelineName,
+          });
       const summary = await getProjectSummary(settings.workspaceDir, paths.slug);
       res.status(201).json({ project: summary });
     } catch (err) {
@@ -418,60 +529,18 @@ export async function startStudioServer(
         res.status(404).json({ error: 'Project not found' });
         return;
       }
-
+      const projectManifest = await ensureProjectMigrated(paths);
       const summary = await getProjectSummary(settings.workspaceDir, paths.slug);
-      const script = fs.existsSync(paths.scriptFile)
-        ? fs.readFileSync(paths.scriptFile, 'utf8')
-        : '';
-      let editPlan: EditPlan | null = null;
-      let editPlanRaw = '';
-      if (fs.existsSync(paths.editPlanFile)) {
-        editPlanRaw = fs.readFileSync(paths.editPlanFile, 'utf8');
-        try {
-          editPlan = JSON.parse(editPlanRaw) as EditPlan;
-        } catch {
-          editPlan = null;
-        }
-      }
-
-      const timeline: AudioTimeline | null = fs.existsSync(paths.audioTimelineFile)
-        ? (JSON.parse(fs.readFileSync(paths.audioTimelineFile, 'utf8')) as AudioTimeline)
-        : null;
-      const manifest: AssetsManifest | null = fs.existsSync(paths.assetsManifestFile)
-        ? (JSON.parse(fs.readFileSync(paths.assetsManifestFile, 'utf8')) as AssetsManifest)
-        : null;
-      const subtitlesSrt = fs.existsSync(paths.subtitlesFile)
-        ? fs.readFileSync(paths.subtitlesFile, 'utf8')
-        : '';
+      const assetsManifest = readAssetsManifestSafe(paths.assetsManifestFile);
       const snapshots = await listProjectSnapshots(paths);
-
-      const renders = fs.existsSync(paths.outDir)
-        ? fs
-            .readdirSync(paths.outDir)
-            .filter((f) => f.endsWith('.mp4'))
-            .map((f) => {
-              const full = path.join(paths.outDir, f);
-              const stat = fs.statSync(full);
-              return {
-                name: f,
-                relativePath: `out/${f}`,
-                sizeBytes: stat.size,
-                modifiedAt: stat.mtime.toISOString(),
-              };
-            })
-            .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
-        : [];
+      const activeRuns = pipelineRunner.listActiveRuns(paths.slug);
 
       res.json({
         summary,
-        script,
-        editPlan,
-        editPlanRaw,
-        timeline,
-        manifest,
-        subtitlesSrt,
+        projectManifest,
+        manifest: assetsManifest,
         snapshots,
-        renders,
+        activeRuns,
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -481,6 +550,7 @@ export async function startStudioServer(
   app.delete('/api/projects/:slug', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await pipelineRunner.cancelActiveRunsForScopeAndWait(paths.slug);
       if (fs.existsSync(paths.root)) {
         fs.rmSync(paths.root, { recursive: true, force: true });
       }
@@ -490,22 +560,289 @@ export async function startStudioServer(
     }
   });
 
-  // 4. Stage 2: Script & TTS
-  app.put('/api/projects/:slug/script', (req, res) => {
+  // 5. Multi-Pipeline CRUD, Validation, DSL & Execution
+  app.get('/api/projects/:slug/pipelines', async (req, res) => {
+    try {
+      const summary = await getProjectSummary(settings.workspaceDir, req.params.slug);
+      res.json({ pipelines: summary.pipelines, defaultPipelineId: summary.defaultPipelineId });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/projects/:slug/pipelines', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const { id, name, description, templateId, dsl, blank, theme, topic } = req.body as {
+        id?: string;
+        name?: string;
+        description?: string;
+        templateId?: string;
+        dsl?: string | unknown;
+        blank?: boolean;
+        theme?: EditPlan['theme'];
+        topic?: string;
+      };
+      const pipeline = createProjectPipeline(paths, {
+        id,
+        name: name?.trim() || '新建流水线',
+        description,
+        templateId,
+        dsl,
+        blank,
+        theme,
+        topic,
+      });
+      const summary = await getProjectSummary(settings.workspaceDir, paths.slug);
+      res.status(201).json({ pipeline, project: summary });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/projects/:slug/pipelines/:pipelineId', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const projectSummary = await getProjectSummary(settings.workspaceDir, paths.slug);
+      const data = getPipelineWorkspaceData(paths, req.params.pipelineId);
+      const liveRuns = pipelineRunner.listRuns(paths, req.params.pipelineId, 20);
+      const assetsManifest = readAssetsManifestSafe(paths.assetsManifestFile);
+      const snapshots = await listProjectSnapshots(paths);
+      const siblings = getProjectAllPipelineGraphs(paths);
+      const validation = validatePipelineGraph(data.graph, defaultModuleRegistry, {
+        siblingPipelines: siblings,
+      });
+
+      res.json({
+        projectSummary,
+        ...data,
+        runs: liveRuns,
+        manifest: assetsManifest,
+        snapshots,
+        validation,
+      });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put('/api/projects/:slug/pipelines/:pipelineId', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const safePipelineId = sanitizePipelineId(req.params.pipelineId);
+      const existing = getPipelineGraph(paths, safePipelineId);
+      const incoming = req.body as Partial<PipelineGraph> | null;
+      if (
+        !incoming ||
+        typeof incoming !== 'object' ||
+        !Array.isArray(incoming.nodes) ||
+        !Array.isArray(incoming.edges)
+      ) {
+        res.status(400).json({ error: 'Invalid pipeline graph payload: `nodes` and `edges` arrays are required.' });
+        return;
+      }
+      const normalized: PipelineGraph = {
+        ...(incoming as PipelineGraph),
+        id: safePipelineId,
+        name:
+          typeof incoming.name === 'string' && incoming.name.trim()
+            ? incoming.name.trim()
+            : existing.name || safePipelineId,
+        version:
+          typeof incoming.version === 'string' && incoming.version
+            ? incoming.version
+            : existing.version || '2.0.0',
+        createdAt:
+          typeof incoming.createdAt === 'string'
+            ? incoming.createdAt
+            : existing.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const saved = savePipelineGraph(paths, safePipelineId, normalized);
+      const siblings = getProjectAllPipelineGraphs(paths);
+      const validation = validatePipelineGraph(saved, defaultModuleRegistry, {
+        siblingPipelines: siblings,
+      });
+      res.json({ graph: saved, validation });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNotFound = /not found|does not exist/i.test(msg);
+      res.status(isNotFound ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/projects/:slug/pipelines/:pipelineId', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      await pipelineRunner.cancelActiveRunsForScopeAndWait(paths.slug, req.params.pipelineId);
+      deleteProjectPipeline(paths, req.params.pipelineId);
+      const project = await getProjectSummary(settings.workspaceDir, paths.slug);
+      res.json({ ok: true, project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/projects/:slug/pipelines/:pipelineId/duplicate', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const { newId, newName } = (req.body || {}) as { newId?: string; newName?: string };
+      const pipeline = duplicateProjectPipeline(paths, req.params.pipelineId, { newId, newName });
+      const project = await getProjectSummary(settings.workspaceDir, paths.slug);
+      res.status(201).json({ pipeline, project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/projects/:slug/pipelines/:pipelineId/validate', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const safePipelineId = sanitizePipelineId(req.params.pipelineId);
+      const candidate = req.body?.graph
+        ? ({ ...(req.body.graph as PipelineGraph), id: safePipelineId } as PipelineGraph)
+        : getPipelineGraph(paths, safePipelineId);
+      const siblings = getProjectAllPipelineGraphs(paths);
+      const validation = validatePipelineGraph(candidate, defaultModuleRegistry, {
+        siblingPipelines: siblings,
+      });
+      res.json({ validation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/projects/:slug/pipelines/:pipelineId/export-dsl', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const graph = getPipelineGraph(paths, req.params.pipelineId);
+      const dsl = exportPipelineToDsl(graph);
+      res.json({ dsl });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Pipeline Execution Controls
+  app.post('/api/projects/:slug/pipelines/:pipelineId/run', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const graph = getPipelineGraph(paths, req.params.pipelineId);
+      const siblings = getProjectAllPipelineGraphs(paths);
+      const { mode, targetNodeId, triggerInputs } = (req.body || {}) as {
+        mode?: 'full' | 'single-node' | 'from-node';
+        targetNodeId?: string;
+        triggerInputs?: Record<string, unknown>;
+      };
+
+      const started = pipelineRunner.startRun({
+        projectPaths: paths,
+        pipelineId: req.params.pipelineId,
+        graph,
+        settings,
+        mode: mode || 'full',
+        targetNodeId,
+        triggerInputs,
+        siblingPipelines: siblings,
+      });
+      void started.promise.catch(() => {});
+
+      res.status(202).json({ ok: true, runId: started.runId });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/projects/:slug/pipelines/:pipelineId/runs/:runId/resume', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const graph = getPipelineGraph(paths, req.params.pipelineId);
+      const siblings = getProjectAllPipelineGraphs(paths);
+      const resumed = pipelineRunner.resumeRun({
+        projectPaths: paths,
+        pipelineId: req.params.pipelineId,
+        runId: req.params.runId,
+        graph,
+        settings,
+        siblingPipelines: siblings,
+      });
+      void resumed.promise.catch(() => {});
+      res.status(202).json({ ok: true, runId: resumed.runId });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/projects/:slug/pipelines/:pipelineId/runs/:runId/cancel', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const ok = pipelineRunner.cancelRun(paths, req.params.pipelineId, req.params.runId);
+      res.json({ ok, runId: req.params.runId });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/projects/:slug/pipelines/:pipelineId/runs', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+      const runs = pipelineRunner.listRuns(paths, req.params.pipelineId, limit);
+      res.json({ runs });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/projects/:slug/pipelines/:pipelineId/runs/:runId', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const run = pipelineRunner.getRun(paths, req.params.pipelineId, req.params.runId);
+      if (!run) {
+        res.status(404).json({ error: 'Run not found' });
+        return;
+      }
+      res.json({ run });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // 6. Pipeline-Scoped Interactive Workbench Endpoints (Script / TTS / Storyboard / Render)
+  app.put('/api/projects/:slug/pipelines/:pipelineId/workspace/script', async (req, res) => {
+    try {
+      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      getPipelineGraph(paths, req.params.pipelineId);
+      const { pipelinePaths } = scopePathsToPipeline(paths, req.params.pipelineId);
       const { script } = req.body as { script: string };
-      fs.writeFileSync(paths.scriptFile, script ?? '', 'utf8');
+      fs.mkdirSync(path.dirname(pipelinePaths.scriptFile), { recursive: true });
+      fs.writeFileSync(pipelinePaths.scriptFile, script ?? '', 'utf8');
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.post('/api/projects/:slug/tts', async (req, res) => {
+  app.post('/api/projects/:slug/pipelines/:pipelineId/workspace/tts', async (req, res) => {
     const jobId = crypto.randomUUID();
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      getPipelineGraph(paths, req.params.pipelineId);
+      const { scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
       const body = req.body as {
         provider?: AppSettings['tts']['defaultProvider'];
         voice?: string;
@@ -516,7 +853,6 @@ export async function startStudioServer(
         sentencePauseMs?: number;
         forceRegenerate?: boolean;
       };
-
       const provider = body.provider || settings.tts.defaultProvider;
       const voice =
         body.voice ||
@@ -527,7 +863,7 @@ export async function startStudioServer(
             : 'studio-warm-zh');
 
       const timeline = await runTtsPipeline(
-        paths,
+        scopedPaths,
         {
           provider,
           voice,
@@ -547,6 +883,7 @@ export async function startStudioServer(
           hub.emitProgress({
             jobId,
             projectSlug: paths.slug,
+            pipelineId: scopedPaths.pipelineId,
             kind: 'tts',
             stage,
             progress,
@@ -555,192 +892,45 @@ export async function startStudioServer(
           });
         },
       );
-
       res.json({ timeline });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      hub.emitProgress({
-        jobId,
-        projectSlug: req.params.slug,
-        kind: 'tts',
-        stage: 'error',
-        progress: 1,
-        message: msg,
-        level: 'error',
-      });
-      res.status(500).json({ error: msg });
-    }
-  });
-
-  // 5. Stage 3: Assets Upload, Inspection & Enrichment Tools
-  const upload = multer({
-    storage: multer.diskStorage({
-      destination: (req, _file, cb) => {
-        try {
-          const paths = resolveProjectPaths(settings.workspaceDir, String(req.params.slug));
-          fs.mkdirSync(paths.assetsDir, { recursive: true });
-          cb(null, paths.assetsDir);
-        } catch (err) {
-          cb(err as Error, '');
-        }
-      },
-      filename: (_req, file, cb) => {
-        const decoded = Buffer.from(file.originalname, 'latin1').toString('utf8');
-        const safe = path.basename(decoded).replace(/[<>:"/\\|?*]+/g, '_');
-        cb(null, safe || `asset-${Date.now()}`);
-      },
-    }),
-    limits: { fileSize: 1024 * 1024 * 1024 }, // 1 GB per upload
-  });
-
-  app.post('/api/projects/:slug/assets/upload', upload.array('files', 20), async (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, String(req.params.slug));
-      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
-      res.json({ manifest });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.post('/api/projects/:slug/assets/inspect', async (req, res) => {
-    const jobId = crypto.randomUUID();
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const thumbsPerVideo = Number(req.body?.thumbsPerVideo) || 6;
-      const manifest = await inspectProjectAssets(
-        paths,
-        { thumbsPerVideo },
-        settings.ffmpeg,
-        (progress, message) => {
-          hub.emitProgress({
-            jobId,
-            projectSlug: paths.slug,
-            kind: 'inspect',
-            stage: 'inspect',
-            progress,
-            message,
-            level: progress >= 1 ? 'success' : 'info',
-          });
-        },
-      );
-      res.json({ manifest });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.delete('/api/projects/:slug/assets', async (req, res) => {
+  app.post('/api/projects/:slug/pipelines/:pipelineId/workspace/edit-plan/validate', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const relativePath = String(req.query.path || '');
-      if (!relativePath.startsWith('assets/')) {
-        res.status(400).json({ error: 'Can only delete files under assets/' });
-        return;
-      }
-      const target = resolveSafeProjectFile(paths.root, relativePath);
-      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
-        fs.unlinkSync(target);
-      }
-      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
-      res.json({ manifest });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // Enrichment Tools (Logo / Lottie / SFX)
-  app.get('/api/tools/logos/search', (req, res) => {
-    const q = String(req.query.q || '');
-    const results = searchLocalLogos(q, 36);
-    res.json({ results });
-  });
-
-  app.post('/api/projects/:slug/tools/fetch-logo', async (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { queryOrUrl, name } = req.body as { queryOrUrl: string; name?: string };
-      const fetched = await fetchAndSaveLogo(paths, queryOrUrl, name);
-      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
-      res.json({ fetched, manifest });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.get('/api/tools/lottie/presets', (_req, res) => {
-    res.json({ presets: LOTTIE_PRESETS });
-  });
-
-  app.post('/api/projects/:slug/tools/fetch-lottie', async (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { presetOrUrl, name } = req.body as { presetOrUrl: string; name?: string };
-      const fetched = await fetchAndSaveLottie(paths, presetOrUrl, name);
-      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
-      res.json({ fetched, manifest });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.get('/api/tools/sfx/presets', (_req, res) => {
-    res.json({ presets: SFX_PRESETS });
-  });
-
-  app.post('/api/projects/:slug/tools/generate-sfx', async (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { presets } = req.body as { presets?: SfxPresetId[] };
-      const generated = generateProjectSfx(paths, presets);
-      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
-      res.json({ generated, manifest });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // 5b. Unified External Asset Import (localPath / url / base64 / text SVG or JSON)
-  app.post('/api/projects/:slug/assets/import', async (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const imported = await importProjectAsset(paths, req.body as ImportAssetOptions, settings.ffmpeg);
-      res.status(201).json(imported);
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // 6. Stage 4: Edit Plan Validation, Persistence & AI Storyboard Assistant
-  app.post('/api/projects/:slug/edit-plan/validate', (req, res) => {
-    try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      const { pipelinePaths, scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
       const { editPlan, rawJson } = (req.body || {}) as { editPlan?: unknown; rawJson?: string };
       let candidate: unknown;
       if (typeof rawJson === 'string') {
         candidate = JSON.parse(rawJson);
       } else if (editPlan !== undefined) {
         candidate = editPlan;
-      } else if (fs.existsSync(paths.editPlanFile)) {
-        candidate = JSON.parse(fs.readFileSync(paths.editPlanFile, 'utf8'));
+      } else if (fs.existsSync(pipelinePaths.editPlanFile)) {
+        candidate = JSON.parse(fs.readFileSync(pipelinePaths.editPlanFile, 'utf8'));
       } else {
         res.status(404).json({ error: 'edit_plan.json not found' });
         return;
       }
-      const validation = validateEditPlan(paths, candidate);
+      const validation = validateEditPlan(scopedPaths, candidate);
       res.json(validation);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.put('/api/projects/:slug/edit-plan', (req, res) => {
+  app.put('/api/projects/:slug/pipelines/:pipelineId/workspace/edit-plan', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      getPipelineGraph(paths, req.params.pipelineId);
+      const { pipelinePaths } = scopePathsToPipeline(paths, req.params.pipelineId);
       const { editPlan, rawJson } = req.body as { editPlan?: EditPlan; rawJson?: string };
       let serialized: string;
       let parsed: EditPlan;
-
       if (typeof rawJson === 'string') {
         parsed = JSON.parse(rawJson) as EditPlan;
         serialized = JSON.stringify(parsed, null, 2);
@@ -751,36 +941,41 @@ export async function startStudioServer(
         res.status(400).json({ error: 'Missing editPlan or rawJson' });
         return;
       }
-
-      fs.writeFileSync(paths.editPlanFile, serialized, 'utf8');
+      fs.mkdirSync(path.dirname(pipelinePaths.editPlanFile), { recursive: true });
+      fs.writeFileSync(pipelinePaths.editPlanFile, serialized, 'utf8');
       res.json({ editPlan: parsed, editPlanRaw: serialized });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.post('/api/projects/:slug/ai/storyboard', async (req, res) => {
+  app.post('/api/projects/:slug/pipelines/:pipelineId/workspace/ai/storyboard', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { instruction, theme, useLlm } = req.body as {
+      await ensureProjectMigrated(paths);
+      getPipelineGraph(paths, req.params.pipelineId);
+      const { pipelinePaths, scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
+      const { instruction, theme, useLlm, profileId } = req.body as {
         instruction?: string;
         theme?: EditPlan['theme'];
         useLlm?: boolean;
+        profileId?: string;
       };
-
-      // Auto-snapshot before overwriting edit_plan.json
-      const snap = await createProjectSnapshot(paths, 'Auto-snapshot before AI storyboard generation').catch(() => null);
-
-      const result = await generateAiEditPlan(paths, {
-        apiKey: useLlm === false ? '' : settings.ai.apiKey,
-        baseUrl: settings.ai.baseUrl,
-        model: settings.ai.model,
+      const snap = await createProjectSnapshot(
+        paths,
+        `Auto-snapshot before AI storyboard (${pipelinePaths.pipelineId})`,
+      ).catch(() => null);
+      const llmProfile = resolveLlmProfile(settings, profileId);
+      const result = await generateAiEditPlan(scopedPaths, {
+        apiKey: useLlm === false ? '' : llmProfile.apiKey,
+        baseUrl: llmProfile.baseUrl,
+        model: llmProfile.model,
         theme,
         instruction,
       });
-
       const serialized = JSON.stringify(result.plan, null, 2);
-      fs.writeFileSync(paths.editPlanFile, serialized, 'utf8');
+      fs.mkdirSync(path.dirname(pipelinePaths.editPlanFile), { recursive: true });
+      fs.writeFileSync(pipelinePaths.editPlanFile, serialized, 'utf8');
       res.json({
         editPlan: result.plan,
         editPlanRaw: serialized,
@@ -793,28 +988,29 @@ export async function startStudioServer(
     }
   });
 
-  app.get('/api/projects/:slug/ai/agent-context', (req, res) => {
+  app.get('/api/projects/:slug/pipelines/:pipelineId/workspace/ai/agent-context', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const prompt = buildAgentContextPrompt(paths);
+      await ensureProjectMigrated(paths);
+      const { scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
+      const prompt = buildAgentContextPrompt(scopedPaths);
       res.json({ prompt });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  // 7. Stage 5: Remotion Studio Sync & Video Rendering (Sync + Async Jobs)
-  app.post('/api/projects/:slug/sync-studio', (req, res) => {
+  app.post('/api/projects/:slug/pipelines/:pipelineId/workspace/sync-studio', async (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const synced = syncProjectForRemotionStudio(paths);
+      await ensureProjectMigrated(paths);
+      const { scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
+      const synced = syncProjectForRemotionStudio(scopedPaths);
       const launch = Boolean(req.body?.launch);
       let studioUrl: string | undefined;
 
       if (launch) {
-        if (studioProc && !studioProc.killed) {
-          studioProc.kill();
-        }
+        if (studioProc && !studioProc.killed) studioProc.kill();
         const remotionDir = resolveRemotionPackageDir();
         const entry = path.join(remotionDir, 'src/registerRoot.ts');
         studioProc = spawn(
@@ -835,24 +1031,27 @@ export async function startStudioServer(
     }
   });
 
-  app.post('/api/projects/:slug/render', async (req, res) => {
+  app.post('/api/projects/:slug/pipelines/:pipelineId/workspace/render', async (req, res) => {
     const jobId = crypto.randomUUID();
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      await ensureProjectMigrated(paths);
+      getPipelineGraph(paths, req.params.pipelineId);
+      const { scopedPaths } = scopePathsToPipeline(paths, req.params.pipelineId);
       const { preset, outputName, crf, autoSnapshot } = req.body as {
         preset?: 'production' | 'draft';
         outputName?: string;
         crf?: number;
         autoSnapshot?: boolean;
       };
-
       const result = await renderProjectVideo(
-        paths,
+        scopedPaths,
         { preset, outputName, crf, autoSnapshot },
         (stage, progress, message) => {
           hub.emitProgress({
             jobId,
             projectSlug: paths.slug,
+            pipelineId: scopedPaths.pipelineId,
             kind: 'render',
             stage,
             progress,
@@ -861,13 +1060,19 @@ export async function startStudioServer(
           });
         },
       );
-
       res.json({ result });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      let safePipelineId = req.params.pipelineId;
+      try {
+        safePipelineId = sanitizePipelineId(req.params.pipelineId);
+      } catch {
+        // keep raw param if invalid
+      }
       hub.emitProgress({
         jobId,
         projectSlug: req.params.slug,
+        pipelineId: safePipelineId,
         kind: 'render',
         stage: 'error',
         progress: 1,
@@ -878,83 +1083,191 @@ export async function startStudioServer(
     }
   });
 
-  app.post('/api/projects/:slug/render/async', (req, res) => {
+  // 7. Project Shared Assets Library & Enrichment Workshop
+  const requireExistingProjectPaths = (slug: string) => {
+    const paths = resolveProjectPaths(settings.workspaceDir, slug);
+    if (!fs.existsSync(paths.root)) {
+      throw new Error(`Project "${paths.slug}" does not exist.`);
+    }
+    return paths;
+  };
+
+  const upload = multer({
+    storage: multer.diskStorage({
+      destination: (req, _file, cb) => {
+        try {
+          const paths = requireExistingProjectPaths(String(req.params.slug));
+          fs.mkdirSync(paths.assetsDir, { recursive: true });
+          cb(null, paths.assetsDir);
+        } catch (err) {
+          cb(err as Error, '');
+        }
+      },
+      filename: (_req, file, cb) => {
+        const decoded = Buffer.from(file.originalname, 'latin1').toString('utf8');
+        const safe = path.basename(decoded).replace(/[<>:"/\\|?*]+/g, '_');
+        cb(null, safe || `asset-${Date.now()}`);
+      },
+    }),
+    limits: { fileSize: 1024 * 1024 * 1024 },
+  });
+
+  app.post(
+    '/api/projects/:slug/assets/upload',
+    (req, res, next) => {
+      try {
+        requireExistingProjectPaths(String(req.params.slug));
+        next();
+      } catch (err) {
+        res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+    upload.array('files', 20),
+    async (req, res) => {
+      try {
+        const paths = requireExistingProjectPaths(String(req.params.slug));
+        const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
+        res.json({ manifest });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post('/api/projects/:slug/assets/inspect', async (req, res) => {
+    const jobId = crypto.randomUUID();
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { preset, outputName, crf, autoSnapshot } = (req.body || {}) as {
-        preset?: 'production' | 'draft';
-        outputName?: string;
-        crf?: number;
-        autoSnapshot?: boolean;
-      };
-      const job = renderJobManager.startRenderJob(
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const thumbsPerVideo = Number(req.body?.thumbsPerVideo) || 6;
+      const manifest = await inspectProjectAssets(
         paths,
-        { preset, outputName, crf, autoSnapshot },
-        (j, stage, progress, message) => {
+        { thumbsPerVideo },
+        settings.ffmpeg,
+        (progress, message) => {
           hub.emitProgress({
-            jobId: j.jobId,
+            jobId,
             projectSlug: paths.slug,
-            kind: 'render',
-            stage,
+            kind: 'inspect',
+            stage: 'inspect',
             progress,
             message,
-            level: stage === 'done' ? 'success' : stage === 'error' ? 'error' : 'info',
+            level: progress >= 1 ? 'success' : 'info',
           });
         },
       );
-      res.status(202).json({ job });
+      res.json({ manifest });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg.includes('does not exist') ? 404 : 500).json({ error: msg });
     }
   });
 
-  app.get('/api/projects/:slug/render/jobs', (req, res) => {
+  app.delete('/api/projects/:slug/assets', async (req, res) => {
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const jobs = renderJobManager.listJobs(paths.slug, paths);
-      res.json({ jobs });
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const relativePath = String(req.query.path || '');
+      if (!relativePath.startsWith('assets/')) {
+        res.status(400).json({ error: 'Can only delete files under assets/' });
+        return;
+      }
+      const target = resolveSafeProjectFile(paths.root, relativePath);
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+        fs.unlinkSync(target);
+      }
+      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
+      res.json({ manifest });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.get('/api/render-jobs/:jobId', (req, res) => {
-    const slug = typeof req.query.slug === 'string' ? req.query.slug : undefined;
-    const projectPaths = slug ? resolveProjectPaths(settings.workspaceDir, slug) : undefined;
-    const job = renderJobManager.getJob(req.params.jobId, projectPaths);
-    if (!job) {
-      res.status(404).json({ error: 'Render job not found' });
-      return;
+  app.post('/api/projects/:slug/assets/import', async (req, res) => {
+    try {
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const imported = await importProjectAsset(paths, req.body as ImportAssetOptions, settings.ffmpeg);
+      res.status(201).json(imported);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
-    res.json({ job });
+  });
+
+  app.get('/api/tools/logos/search', (req, res) => {
+    const q = String(req.query.q || '');
+    res.json({ results: searchLocalLogos(q, 36) });
+  });
+
+  app.post('/api/projects/:slug/tools/fetch-logo', async (req, res) => {
+    try {
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const { queryOrUrl, name } = req.body as { queryOrUrl: string; name?: string };
+      const fetched = await fetchAndSaveLogo(paths, queryOrUrl, name);
+      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
+      res.json({ fetched, manifest });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/tools/lottie/presets', (_req, res) => {
+    res.json({ presets: LOTTIE_PRESETS });
+  });
+
+  app.post('/api/projects/:slug/tools/fetch-lottie', async (req, res) => {
+    try {
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const { presetOrUrl, name } = req.body as { presetOrUrl: string; name?: string };
+      const fetched = await fetchAndSaveLottie(paths, presetOrUrl, name);
+      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
+      res.json({ fetched, manifest });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/tools/sfx/presets', (_req, res) => {
+    res.json({ presets: SFX_PRESETS });
+  });
+
+  app.post('/api/projects/:slug/tools/generate-sfx', async (req, res) => {
+    try {
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const { presets } = req.body as { presets?: SfxPresetId[] };
+      const generated = generateProjectSfx(paths, presets);
+      const manifest = await inspectProjectAssets(paths, { thumbsPerVideo: 6 }, settings.ffmpeg);
+      res.json({ generated, manifest });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // 8. Git Snapshots & Full / Single-File Rollback
   app.get('/api/projects/:slug/snapshots', async (req, res) => {
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      const paths = requireExistingProjectPaths(req.params.slug);
       const snapshots = await listProjectSnapshots(paths);
       res.json({ snapshots });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg.includes('does not exist') ? 404 : 400).json({ error: msg });
     }
   });
 
   app.post('/api/projects/:slug/snapshots', async (req, res) => {
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      const paths = requireExistingProjectPaths(req.params.slug);
       const { note } = req.body as { note?: string };
       const snapshot = await createProjectSnapshot(paths, note?.trim() || 'Manual snapshot');
       const snapshots = await listProjectSnapshots(paths);
       res.status(201).json({ snapshot, snapshots });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg.includes('does not exist') ? 404 : 500).json({ error: msg });
     }
   });
 
   app.get('/api/projects/:slug/snapshots/:tag/diff', async (req, res) => {
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
+      const paths = requireExistingProjectPaths(req.params.slug);
       const diff = await getSnapshotDiff(paths, req.params.tag);
       res.json(diff);
     } catch (err) {
@@ -964,17 +1277,31 @@ export async function startStudioServer(
 
   app.post('/api/projects/:slug/snapshots/:tag/restore', async (req, res) => {
     try {
-      const paths = resolveProjectPaths(settings.workspaceDir, req.params.slug);
-      const { filePath } = req.body as { filePath?: string };
+      const paths = requireExistingProjectPaths(req.params.slug);
+      const { filePath } = (req.body || {}) as { filePath?: string };
+      if (filePath !== undefined && filePath !== '') {
+        resolveSafeProjectFile(paths.root, filePath);
+      }
+      if (!(await snapshotTagExists(paths, req.params.tag))) {
+        res.status(404).json({ error: `Snapshot tag not found: ${req.params.tag}` });
+        return;
+      }
+      await pipelineRunner.cancelActiveRunsForScopeAndWait(paths.slug);
       const restored = await restoreProjectSnapshot(paths, req.params.tag, filePath);
       const snapshots = await listProjectSnapshots(paths);
       res.json({ restored, snapshots });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = /does not exist|not found/i.test(msg)
+        ? 404
+        : /invalid snapshot tag|unsafe/i.test(msg)
+          ? 400
+          : 500;
+      res.status(status).json({ error: msg });
     }
   });
 
-  // 8b. External AI Agent Integration Hub (MCP + Skill Discovery, Export & One-Click Installer)
+  // 9. External AI Agent Integration Hub (MCP + Skill Discovery & Installer)
   const buildAgentCtx = (req: Request) => {
     const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
     const proto = forwardedProto || req.protocol || 'http';
@@ -1034,8 +1361,7 @@ export async function startStudioServer(
 
   app.get('/api/agent/skill/files', (_req, res) => {
     try {
-      const bundle = readSkillBundleFiles(options.skillSourceDir);
-      res.json(bundle);
+      res.json(readSkillBundleFiles(options.skillSourceDir));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -1045,10 +1371,7 @@ export async function startStudioServer(
     try {
       const zipBuf = buildSkillZipBuffer(options.skillSourceDir);
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="coodance-video-producer-skill.zip"',
-      );
+      res.setHeader('Content-Disposition', 'attachment; filename="coodance-video-producer-skill.zip"');
       res.setHeader('Content-Length', String(zipBuf.length));
       res.send(zipBuf);
     } catch (err) {
@@ -1056,7 +1379,7 @@ export async function startStudioServer(
     }
   });
 
-  // 9. Safe Project File Streaming with HTTP Range Support (for Video/Audio/Thumb/Lottie/MP4)
+  // 10. Safe Project File Streaming with HTTP Range Support
   app.get('/api/projects/:slug/files/*filePath', (req, res) => {
     try {
       const paths = resolveProjectPaths(settings.workspaceDir, String(req.params.slug));
@@ -1084,10 +1407,33 @@ export async function startStudioServer(
       }
 
       if (range) {
-        const match = /bytes=(\d*)-(\d*)/.exec(range);
-        const start = match?.[1] ? parseInt(match[1], 10) : 0;
-        const end = match?.[2] ? Math.min(stat.size - 1, parseInt(match[2], 10)) : stat.size - 1;
-        const chunkSize = Math.max(0, end - start + 1);
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+        if (!match || (!match[1] && !match[2])) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        let start: number;
+        let end: number;
+        if (!match[1] && match[2]) {
+          const suffixLen = parseInt(match[2], 10);
+          if (!Number.isFinite(suffixLen) || suffixLen <= 0 || stat.size === 0) {
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
+          start = Math.max(0, stat.size - suffixLen);
+          end = stat.size - 1;
+        } else {
+          start = parseInt(match[1], 10);
+          end = match[2] ? Math.min(stat.size - 1, parseInt(match[2], 10)) : stat.size - 1;
+        }
+        if (stat.size === 0 || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= stat.size) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        const chunkSize = end - start + 1;
         res.writeHead(206, {
           'Content-Range': `bytes ${start}-${end}/${stat.size}`,
           'Content-Length': chunkSize,
@@ -1106,7 +1452,7 @@ export async function startStudioServer(
     }
   });
 
-  // 10. Serve built Web Frontend SPA if present
+  // 11. Serve built Web Frontend SPA if present
   const webDist = options.staticWebDir || resolveDefaultWebDist();
   if (webDist && fs.existsSync(webDist)) {
     app.use(express.static(webDist));
@@ -1143,6 +1489,8 @@ export async function startStudioServer(
     host,
     url,
     close: async () => {
+      await pipelineRunner.cancelAllActiveRunsAndWait();
+      unsubscribeRunner();
       if (studioProc && !studioProc.killed) {
         studioProc.kill();
       }

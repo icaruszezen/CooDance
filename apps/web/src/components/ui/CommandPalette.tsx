@@ -31,6 +31,7 @@ export interface CommandPaletteProps {
   onSelectProject: (slug: string) => void;
   onQuickSnapshot: () => void;
   onOpenSettings: () => void;
+  onOpenTemplates: () => void;
   onOpenAgentHub: () => void;
   onOpenUpdateModal: () => void;
   onToggleTheme: () => void;
@@ -48,6 +49,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProject,
   onQuickSnapshot,
   onOpenSettings,
+  onOpenTemplates,
   onOpenAgentHub,
   onOpenUpdateModal,
   onToggleTheme,
@@ -91,49 +93,48 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   {isZh ? '未找到匹配的命令或工程' : 'No matching commands or projects'}
                 </Command.Empty>
 
-                <Command.Group heading={isZh ? '工作流阶段' : 'Pipeline Stages'}>
+                <Command.Group heading={isZh ? '工作台视图' : 'Workspace Views'}>
                   <Command.Item
-                    value="01 script tts 口播与配音"
-                    onSelect={() => runAndClose(() => onSelectTab('script'))}
+                    value="01 pipeline canvas dag 流水线画布"
+                    onSelect={() => runAndClose(() => onSelectTab('pipeline'))}
                   >
                     <span className="flex items-center gap-2.5">
-                      <FileText size={13} className="text-text-muted" />
-                      <span>{isZh ? '01 口播与配音' : '01 Script & TTS'}</span>
+                      <Layers size={13} className="text-accent" />
+                      <span>{isZh ? '01 流水线画布' : '01 Pipeline Canvas'}</span>
                     </span>
-                    <span className="font-mono text-[10.5px] text-text-muted">script.txt</span>
+                    <span className="font-mono text-[10.5px] text-text-muted">pipeline.json</span>
                   </Command.Item>
 
                   <Command.Item
-                    value="02 assets inspector 素材与场记"
+                    value="02 assets library 共享素材库"
                     onSelect={() => runAndClose(() => onSelectTab('assets'))}
                   >
                     <span className="flex items-center gap-2.5">
                       <Film size={13} className="text-text-muted" />
-                      <span>{isZh ? '02 素材与场记' : '02 Assets & Thumbs'}</span>
+                      <span>{isZh ? '02 工程共享素材库' : '02 Shared Assets Library'}</span>
                     </span>
                     <span className="font-mono text-[10.5px] text-text-muted">assets/</span>
                   </Command.Item>
 
                   <Command.Item
-                    value="03 storyboard preview 分镜与预览"
-                    onSelect={() => runAndClose(() => onSelectTab('storyboard'))}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Layers size={13} className="text-text-muted" />
-                      <span>{isZh ? '03 分镜与预览' : '03 Storyboard & Preview'}</span>
-                    </span>
-                    <span className="font-mono text-[10.5px] text-text-muted">edit_plan.json</span>
-                  </Command.Item>
-
-                  <Command.Item
-                    value="04 render snapshots 渲染与快照"
+                    value="03 render snapshots 渲染与快照"
                     onSelect={() => runAndClose(() => onSelectTab('render'))}
                   >
                     <span className="flex items-center gap-2.5">
                       <Clapperboard size={13} className="text-text-muted" />
-                      <span>{isZh ? '04 渲染与快照' : '04 Render & Snapshots'}</span>
+                      <span>{isZh ? '03 渲染与 Git 快照' : '03 Render & Snapshots'}</span>
                     </span>
                     <span className="font-mono text-[10.5px] text-text-muted">out/*.mp4</span>
+                  </Command.Item>
+
+                  <Command.Item
+                    value="templates dsl 模板库"
+                    onSelect={() => runAndClose(onOpenTemplates)}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <FileText size={13} className="text-text-muted" />
+                      <span>{isZh ? '打开流水线模板库 & DSL 导入' : 'Open Pipeline Template Gallery'}</span>
+                    </span>
                   </Command.Item>
                 </Command.Group>
 

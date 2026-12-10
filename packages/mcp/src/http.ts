@@ -81,8 +81,9 @@ export function mountCoodanceMcpHttp(
       if (!sessionId && isInitializeRequest(req.body)) {
         const server = createCoodanceMcpServer({
           getSettings: options.getSettings,
-          renderJobManager: options.renderJobManager,
+          pipelineRunner: options.pipelineRunner,
           onProgress: options.onProgress,
+          onPipelineEvent: options.onPipelineEvent,
         });
 
         const transport = new StreamableHTTPServerTransport({
@@ -121,8 +122,9 @@ export function mountCoodanceMcpHttp(
       // 4. Stateless one-shot fallback for non-initialize calls without session header
       const statelessServer = createCoodanceMcpServer({
         getSettings: options.getSettings,
-        renderJobManager: options.renderJobManager,
+        pipelineRunner: options.pipelineRunner,
         onProgress: options.onProgress,
+        onPipelineEvent: options.onPipelineEvent,
       });
       const statelessTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,

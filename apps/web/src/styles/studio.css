@@ -527,3 +527,60 @@
     flex-shrink: 0;
   }
 }
+
+/* ── CooDance v2 Dify-style Pipeline Canvas (@xyflow/react) ───────────────── */
+.coodance-flow .react-flow__background {
+  background-color: var(--bg-canvas);
+}
+
+.coodance-flow .react-flow__controls {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+
+.coodance-flow .react-flow__controls-button {
+  background: transparent;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.coodance-flow .react-flow__controls-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.coodance-flow .react-flow__minimap {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.coodance-flow .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  border: 2px solid var(--bg-panel);
+  background: var(--accent);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.coodance-flow .react-flow__handle:hover {
+  transform: scale(1.3);
+}
+
+.coodance-flow .react-flow__edge-path {
+  stroke-width: 2;
+}
+
+.coodance-flow .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--accent) !important;
+  stroke-width: 3;
+}
+
+.coodance-flow .react-flow__node.selected > div {
+  box-shadow: 0 0 0 2px var(--accent), 0 12px 32px rgba(0, 0, 0, 0.35);
+}

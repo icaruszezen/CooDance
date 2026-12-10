@@ -1,10 +1,292 @@
 import type { AudioTimeline, EditPlan } from '@coodance/remotion';
 
+export type ModuleCategoryDto = 'control' | 'script' | 'voice' | 'media' | 'editor';
+
+export type NodeTypeIdDto =
+  | 'control.start'
+  | 'control.end'
+  | 'control.condition'
+  | 'control.iterator'
+  | 'script.ai-gen'
+  | 'script.editor'
+  | 'voice.tts'
+  | 'media.ai-image'
+  | 'media.ai-video'
+  | 'media.asset-inspect'
+  | 'media.asset-workshop'
+  | 'editor.storyboard-plan'
+  | 'editor.storyboard-edit'
+  | 'editor.video-render';
+
+export type WorkbenchKindDto = 'script' | 'voice' | 'assets' | 'storyboard' | 'render';
+
+export interface NodePortDefinitionDto {
+  key: string;
+  label: string;
+  labelEn: string;
+  type: string;
+  required?: boolean;
+  description?: string;
+}
+
+export interface NodeConfigFieldDto {
+  key: string;
+  label: string;
+  labelEn: string;
+  type:
+    | 'text'
+    | 'textarea'
+    | 'number'
+    | 'select'
+    | 'boolean'
+    | 'json'
+    | 'string-array'
+    | 'condition-rules'
+    | 'start-variables'
+    | 'end-outputs';
+  defaultValue?: unknown;
+  placeholder?: string;
+  description?: string;
+  options?: Array<{ value: string; label: string; labelEn?: string }>;
+  min?: number;
+  max?: number;
+  step?: number;
+  supportsVariables?: boolean;
+}
+
+export interface ModuleCategoryMetaDto {
+  id: ModuleCategoryDto;
+  title: string;
+  titleEn: string;
+  description: string;
+  accentColor: string;
+}
+
+export interface NodeModuleMetaDto {
+  type: NodeTypeIdDto;
+  category: ModuleCategoryDto;
+  title: string;
+  titleEn: string;
+  description: string;
+  descriptionEn: string;
+  icon: string;
+  accentColor: string;
+  isContainer?: boolean;
+  workbench?: WorkbenchKindDto;
+  defaultReviewBreakpoint?: { pauseBefore?: boolean; pauseAfter?: boolean };
+  inputs: NodePortDefinitionDto[];
+  outputs: NodePortDefinitionDto[];
+  configFields: NodeConfigFieldDto[];
+  defaultConfig: Record<string, unknown>;
+}
+
+export interface PipelineNodeDto {
+  id: string;
+  type: NodeTypeIdDto;
+  label: string;
+  position: { x: number; y: number };
+  size?: { width: number; height: number };
+  parentId?: string;
+  config: Record<string, unknown>;
+  inputs?: Record<string, string>;
+  reviewBreakpoint?: {
+    pauseBefore?: boolean;
+    pauseAfter?: boolean;
+    note?: string;
+  };
+  disabled?: boolean;
+}
+
+export interface PipelineEdgeDto {
+  id: string;
+  source: string;
+  sourceHandle?: string;
+  target: string;
+  targetHandle?: string;
+  label?: string;
+}
+
+export interface PipelineGraphDto {
+  id: string;
+  name: string;
+  description?: string;
+  version: string;
+  sourceTemplateId?: string;
+  createdAt: string;
+  updatedAt: string;
+  viewport?: { x: number; y: number; zoom: number };
+  nodes: PipelineNodeDto[];
+  edges: PipelineEdgeDto[];
+}
+
+export type NodeRunStatusDto =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'waiting_review'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled';
+
+export interface NodeRuntimeStateDto {
+  nodeId: string;
+  status: NodeRunStatusDto;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  progress?: number;
+  message?: string;
+  pausePhase?: 'before' | 'after';
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+  error?: string;
+  iterationStats?: {
+    total: number;
+    completed: number;
+    failed: number;
+  };
+}
+
+export type PipelineRunStatusDto =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'waiting_review'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
+
+export interface PipelineRunLogEntryDto {
+  timestamp: string;
+  nodeId?: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  stage: string;
+  progress?: number;
+  message: string;
+}
+
+export interface PipelineStateDto {
+  pipelineId: string;
+  updatedAt: string;
+  lastRunId?: string;
+  activeRunId?: string;
+  status: PipelineRunStatusDto;
+  pausedNodeId?: string;
+  pausePhase?: 'before' | 'after';
+  nodeStates: Record<string, NodeRuntimeStateDto>;
+  finalOutputs?: Record<string, unknown>;
+}
+
+export interface PipelineRunRecordDto {
+  runId: string;
+  projectSlug: string;
+  pipelineId: string;
+  mode: 'full' | 'single-node' | 'from-node';
+  targetNodeId?: string;
+  status: Exclude<PipelineRunStatusDto, 'idle'>;
+  pausedNodeId?: string;
+  pausePhase?: 'before' | 'after';
+  startedAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  durationMs?: number;
+  triggerInputs?: Record<string, unknown>;
+  nodeStates: Record<string, NodeRuntimeStateDto>;
+  finalOutputs?: Record<string, unknown>;
+  error?: string;
+  logs: PipelineRunLogEntryDto[];
+}
+
+export interface PipelineRunEventDto {
+  type:
+    | 'run-started'
+    | 'node-started'
+    | 'node-progress'
+    | 'node-waiting-review'
+    | 'node-succeeded'
+    | 'node-failed'
+    | 'node-skipped'
+    | 'run-completed'
+    | 'run-failed'
+    | 'run-cancelled';
+  projectSlug: string;
+  pipelineId: string;
+  runId: string;
+  nodeId?: string;
+  status?: NodeRunStatusDto | PipelineRunStatusDto;
+  progress?: number;
+  stage?: string;
+  message: string;
+  level?: 'info' | 'warn' | 'error' | 'success';
+  pausePhase?: 'before' | 'after';
+  outputs?: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface GraphValidationIssueDto {
+  severity: 'error' | 'warning';
+  code: string;
+  nodeId?: string;
+  edgeId?: string;
+  message: string;
+  suggestion?: string;
+}
+
+export interface GraphValidationResultDto {
+  valid: boolean;
+  errors: GraphValidationIssueDto[];
+  warnings: GraphValidationIssueDto[];
+  topologicalOrder: string[];
+  referencedPipelines: string[];
+}
+
+export interface PipelineTemplateDto {
+  id: string;
+  name: string;
+  nameEn: string;
+  description: string;
+  descriptionEn: string;
+  category: 'official' | 'custom';
+  tags: string[];
+  icon: string;
+  version: string;
+  createdAt: string;
+  updatedAt: string;
+  graph: Omit<PipelineGraphDto, 'id' | 'createdAt' | 'updatedAt'>;
+}
+
+export interface PipelineSummaryDto {
+  id: string;
+  name: string;
+  description?: string;
+  sourceTemplateId?: string;
+  nodeCount: number;
+  edgeCount: number;
+  status: PipelineRunStatusDto;
+  activeRunId?: string;
+  pausedNodeId?: string;
+  updatedAt: string;
+  hasScript: boolean;
+  hasVoiceover: boolean;
+  hasTimeline: boolean;
+  hasEditPlan: boolean;
+  hasRenderedVideo: boolean;
+  durationSec: number;
+  sceneCount: number;
+  latestRenderFile?: string;
+}
+
 export interface ProjectSummaryDto {
   slug: string;
   title: string;
+  description?: string;
   path: string;
   updatedAt: string;
+  schemaVersion?: number;
+  defaultPipelineId: string;
+  pipelineCount: number;
+  pipelines: PipelineSummaryDto[];
   hasScript: boolean;
   hasVoiceover: boolean;
   hasTimeline: boolean;
@@ -79,6 +361,12 @@ export interface AudioTimelineFullDto extends AudioTimeline {
 
 export interface ProjectWorkspaceDto {
   summary: ProjectSummaryDto;
+  pipelineId: string;
+  pipelineSummary?: PipelineSummaryDto;
+  graph?: PipelineGraphDto;
+  state?: PipelineStateDto;
+  runs?: PipelineRunRecordDto[];
+  validation?: GraphValidationResultDto;
   script: string;
   editPlan: EditPlan | null;
   editPlanRaw: string;
@@ -87,6 +375,23 @@ export interface ProjectWorkspaceDto {
   subtitlesSrt: string;
   snapshots: SnapshotEntryDto[];
   renders: RenderFileDto[];
+}
+
+export interface PipelineWorkspaceApiResponseDto {
+  projectSummary: ProjectSummaryDto;
+  summary: PipelineSummaryDto;
+  graph: PipelineGraphDto;
+  state: PipelineStateDto;
+  runs: PipelineRunRecordDto[];
+  script: string;
+  editPlan: EditPlan | null;
+  editPlanRaw: string;
+  timeline: AudioTimelineFullDto | null;
+  subtitlesSrt: string;
+  renders: RenderFileDto[];
+  manifest: AssetsManifestDto | null;
+  snapshots: SnapshotEntryDto[];
+  validation: GraphValidationResultDto;
 }
 
 export type UpdateMirrorMode = 'auto' | 'cn-only' | 'custom' | 'direct';
@@ -233,6 +538,36 @@ export interface SettingsDto {
     baseUrl: string;
     apiKey: string;
     model: string;
+    defaultProfileId?: string;
+    profiles?: Array<{
+      id: string;
+      name: string;
+      baseUrl: string;
+      apiKey: string;
+      model: string;
+    }>;
+  };
+  aiMedia?: {
+    image: {
+      defaultAdapter: 'openai-compatible' | 'volc-ark' | 'local-fallback';
+      openai: { baseUrl: string; apiKey: string; model: string };
+      volcArk: { baseUrl: string; apiKey: string; model: string };
+    };
+    video: {
+      defaultAdapter: 'volc-ark' | 'generic-async-rest' | 'local-fallback';
+      volcArk: { baseUrl: string; apiKey: string; model: string };
+      genericRest: {
+        submitUrl: string;
+        statusUrlTemplate: string;
+        apiKey: string;
+        model: string;
+        taskIdPath: string;
+        statusPath: string;
+        videoUrlPath: string;
+        doneStatusValue: string;
+        failedStatusValue: string;
+      };
+    };
   };
   ffmpeg: {
     ffmpegPath: string;
@@ -247,11 +582,21 @@ export interface SettingsDto {
     fixedPort: number;
     autoSnapshotOnAgentWrite: boolean;
     allowPaidTtsFromAgent: boolean;
+    allowPaidAiMediaFromAgent?: boolean;
+  };
+  pipeline?: {
+    maxConcurrentPipelines: number;
+    maxConcurrentRenders: number;
+    defaultTheme: 'obsidian-studio' | 'ivory-editorial' | 'cyber-emerald';
   };
   update: AppUpdateSettingsDto;
   secretsStatus?: {
     hasDoubaoToken: boolean;
     hasAiKey: boolean;
+    hasOpenAiImageKey?: boolean;
+    hasVolcArkImageKey?: boolean;
+    hasVolcArkVideoKey?: boolean;
+    hasGenericVideoKey?: boolean;
     hasWebAccessToken: boolean;
   };
 }
@@ -340,12 +685,13 @@ export interface AgentIntegrationInfoDto {
     fixedPort: number;
     autoSnapshotOnAgentWrite: boolean;
     allowPaidTtsFromAgent: boolean;
+    allowPaidAiMediaFromAgent?: boolean;
   };
 }
 
 export interface McpCatalogItemDto {
   name: string;
-  stage: 'project' | 'script' | 'assets' | 'storyboard' | 'render' | 'safety';
+  stage: string;
   title: string;
   description: string;
   guardrail?: string;
@@ -397,7 +743,10 @@ export interface FfmpegHealthDto {
 export interface ProgressEventDto {
   jobId: string;
   projectSlug: string;
-  kind: 'tts' | 'inspect' | 'render' | 'ai' | 'tool';
+  pipelineId?: string;
+  runId?: string;
+  nodeId?: string;
+  kind: 'tts' | 'inspect' | 'render' | 'ai' | 'tool' | 'pipeline';
   stage: string;
   progress: number;
   message: string;
@@ -529,7 +878,13 @@ export function skillZipDownloadUrl(): string {
 
 export function connectStudioWs(
   onProgress: (ev: ProgressEventDto) => void,
-  onFileChanged: (ev: { projectSlug: string; relativePath: string; event: string }) => void,
+  onFileChanged: (ev: {
+    projectSlug: string;
+    pipelineId?: string;
+    relativePath: string;
+    event: string;
+  }) => void,
+  onPipelineEvent?: (ev: PipelineRunEventDto) => void,
 ): () => void {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const token = getStoredToken();
@@ -547,6 +902,8 @@ export function connectStudioWs(
         const msg = JSON.parse(String(e.data));
         if (msg.type === 'progress' && msg.payload) {
           onProgress(msg.payload);
+        } else if (msg.type === 'pipeline-event' && msg.payload) {
+          onPipelineEvent?.(msg.payload);
         } else if (msg.type === 'file-changed' && msg.payload) {
           onFileChanged(msg.payload);
         }

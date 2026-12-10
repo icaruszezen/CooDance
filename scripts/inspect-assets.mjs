@@ -6,9 +6,18 @@ import {
 } from '@coodance/core';
 
 const args = process.argv.slice(2);
-const thumbsIdx = args.indexOf('--thumbs');
-const thumbsPerVideo = thumbsIdx >= 0 ? Number(args[thumbsIdx + 1]) : 6;
-const slug = args.find((a) => !a.startsWith('--') && a !== String(thumbsPerVideo));
+let thumbsPerVideo = 6;
+let slug = '';
+
+for (let i = 0; i < args.length; i++) {
+  const tok = args[i];
+  if (tok === '--thumbs' && i + 1 < args.length) {
+    const parsed = Number(args[++i]);
+    if (Number.isFinite(parsed) && parsed > 0) thumbsPerVideo = parsed;
+  } else if (!tok.startsWith('--') && !slug) {
+    slug = tok;
+  }
+}
 
 if (!slug) {
   console.error('Usage: npm run inspect-assets -- <project-slug> [--thumbs 6]');

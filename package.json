@@ -13,6 +13,7 @@
   "scripts": {
     "build": "npm run build --workspace=@coodance/core && npm run build --workspace=@coodance/remotion && npm run build --workspace=@coodance/mcp && npm run build --workspace=@coodance/server && npm run build --workspace=@coodance/web && npm run build --workspace=@coodance/desktop",
     "typecheck": "npm run build --workspace=@coodance/core && npm run build --workspace=@coodance/remotion && npm run build --workspace=@coodance/mcp && npm run typecheck --workspace=@coodance/server && npm run typecheck --workspace=@coodance/web && npm run typecheck --workspace=@coodance/desktop",
+    "test": "node --test packages/core/test/*.test.mjs apps/server/test/*.test.mjs apps/web/test/*.test.mjs",
     "dev:server": "npm run dev --workspace=@coodance/server",
     "dev:web": "npm run dev --workspace=@coodance/web",
     "start": "node apps/server/dist/index.js",
@@ -24,6 +25,7 @@
     "desktop:build:mac:x64": "npm run build && npm run package:mac:x64 --workspace=@coodance/desktop",
     "desktop:build:linux": "npm run build && npm run package:linux --workspace=@coodance/desktop",
     "init-project": "node scripts/init-project.mjs",
+    "run-pipeline": "node scripts/run-pipeline.mjs",
     "tts": "node scripts/tts.mjs",
     "inspect-assets": "node scripts/inspect-assets.mjs",
     "fetch-logo": "node scripts/fetch-logo.mjs",

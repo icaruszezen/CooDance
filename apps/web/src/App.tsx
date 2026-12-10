@@ -1,11 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Group, Panel } from 'react-resizable-panels';
-import { FolderOpen, Play, Radio } from 'lucide-react';
+import { FolderOpen, Play, Radio, Workflow } from 'lucide-react';
 import {
   DesktopInstallActionResultDto,
   DesktopUpdateStatusDto,
   DesktopWindowStateDto,
   FfmpegHealthDto,
+  GraphValidationResultDto,
+  ModuleCategoryMetaDto,
+  NodeModuleMetaDto,
+  PipelineGraphDto,
+  PipelineRunEventDto,
+  PipelineTemplateDto,
+  PipelineWorkspaceApiResponseDto,
   ProgressEventDto,
   ProjectSummaryDto,
   ProjectWorkspaceDto,
@@ -13,6 +20,7 @@ import {
   UpdateCheckResultDto,
   UpdateMirrorMode,
   UpdateMirrorTestResultDto,
+  WorkbenchKindDto,
   apiRequest,
   connectStudioWs,
   setStoredToken,
@@ -21,13 +29,15 @@ import { UiLang, t } from './i18n';
 import { DesktopWindowControls, StageTab, StudioTitleBar } from './components/StudioTitleBar';
 import { BrandMark } from './components/BrandMark';
 import { ProjectSidebar } from './components/ProjectSidebar';
-import { ScriptTtsView } from './components/ScriptTtsView';
 import { AssetInspectorView } from './components/AssetInspectorView';
-import { StoryboardStudioView } from './components/StoryboardStudioView';
 import { RenderSnapshotsView } from './components/RenderSnapshotsView';
 import { SettingsModal } from './components/SettingsModal';
 import { AgentHubModal } from './components/AgentHubModal';
 import { UpdateModal } from './components/UpdateModal';
+import { PipelineCanvasView } from './components/pipeline/PipelineCanvasView';
+import { shouldReloadWorkspaceForFileEvent } from './components/pipeline/canvasGuards';
+import { TemplateGalleryModal } from './components/pipeline/TemplateGalleryModal';
+import { NodeWorkbenchModal } from './components/pipeline/NodeWorkbenchModal';
 import {
   Button,
   CommandPalette,
@@ -49,13 +59,18 @@ const FALLBACK_UPDATE_SETTINGS: SettingsDto['update'] = {
 export const App: React.FC = () => {
   const [lang, setLang] = useState<UiLang>('zh-CN');
   const [uiTheme, setUiTheme] = useState<'dark' | 'light'>('dark');
-  const [activeTab, setActiveTab] = useState<StageTab>('storyboard');
+  const [activeTab, setActiveTab] = useState<StageTab>('pipeline');
 
   const [settings, setSettings] = useState<SettingsDto | null>(null);
   const [ffmpeg, setFfmpeg] = useState<FfmpegHealthDto | null>(null);
   const [workspaceDir, setWorkspaceDir] = useState('');
   const [projects, setProjects] = useState<ProjectSummaryDto[]>([]);
+  const [categories, setCategories] = useState<ModuleCategoryMetaDto[]>([]);
+  const [modules, setModules] = useState<NodeModuleMetaDto[]>([]);
+  const [templates, setTemplates] = useState<PipelineTemplateDto[]>([]);
+
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
+  const [activePipelineId, setActivePipelineId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<ProjectWorkspaceDto | null>(null);
 
   const [authNeeded, setAuthNeeded] = useState(false);
@@ -64,18 +79,29 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsFocusSection, setSettingsFocusSection] = useState<'general' | 'update'>('general');
   const [showAgentHub, setShowAgentHub] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+
+  const [activeWorkbench, setActiveWorkbench] = useState<{
+    nodeId: string;
+    kind: WorkbenchKindDto;
+    label: string;
+  } | null>(null);
 
   const [busyDemo, setBusyDemo] = useState(false);
   const [liveProgress, setLiveProgress] = useState<ProgressEventDto | null>(null);
   const [renderLogs, setRenderLogs] = useState<ProgressEventDto[]>([]);
-  const [toast, setToast] = useState<{ msg: string; level: 'info' | 'success' | 'error' } | null>(null);
+  const [pipelineEvents, setPipelineEvents] = useState<PipelineRunEventDto[]>([]);
+  const [toast, setToast] = useState<{ msg: string; level: 'info' | 'success' | 'error' } | null>(
+    null,
+  );
   const [lastHotReload, setLastHotReload] = useState<string | null>(null);
   const [pendingTrimPick, setPendingTrimPick] = useState<{
     assetPath: string;
     trimStartSec: number;
   } | null>(null);
+
   const [windowState, setWindowState] = useState<DesktopWindowStateDto>({
     isMaximized: false,
     isFullScreen: false,
@@ -84,13 +110,13 @@ export const App: React.FC = () => {
   });
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatusDto>({
     phase: 'idle',
-    currentVersion: '1.3.1',
+    currentVersion: '2.0.0',
     target: {
       isDesktop: Boolean(window.coodanceDesktop?.isDesktop),
       platform: window.coodanceDesktop?.platform || 'web',
       arch: window.coodanceDesktop?.arch || 'x64',
       installKind: window.coodanceDesktop?.isDesktop ? 'nsis' : 'web',
-      currentVersion: '1.3.1',
+      currentVersion: '2.0.0',
     },
     checkResult: null,
     download: null,
@@ -143,7 +169,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Desktop IPC Update Bridge Subscriptions
   useEffect(() => {
     const desktop = window.coodanceDesktop;
     if (!desktop?.isDesktop) return;
@@ -151,12 +176,8 @@ export const App: React.FC = () => {
     void desktop.getUpdateState?.().then((st) => {
       if (mounted && st) setUpdateStatus(st);
     });
-    const unsubStatus = desktop.onUpdateStatusChange?.((st) => {
-      setUpdateStatus(st);
-    });
-    const unsubOpen = desktop.onOpenUpdateModal?.(() => {
-      setShowUpdateModal(true);
-    });
+    const unsubStatus = desktop.onUpdateStatusChange?.((st) => setUpdateStatus(st));
+    const unsubOpen = desktop.onOpenUpdateModal?.(() => setShowUpdateModal(true));
     return () => {
       mounted = false;
       unsubStatus?.();
@@ -202,70 +223,13 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    if (isDesktop || authNeeded) return;
-    let mounted = true;
-    void apiRequest<{
-      currentVersion: string;
-      platform: string;
-      arch: string;
-      lastCheck: UpdateCheckResultDto | null;
-    }>('/api/update/status')
-      .then((res) => {
-        if (!mounted) return;
-        setUpdateStatus((prev) => ({
-          ...prev,
-          currentVersion: res.currentVersion,
-          target: {
-            isDesktop: false,
-            platform: res.platform,
-            arch: res.arch,
-            installKind: 'web',
-            currentVersion: res.currentVersion,
-          },
-          checkResult: res.lastCheck || prev.checkResult,
-          phase: res.lastCheck
-            ? res.lastCheck.updateAvailable
-              ? 'available'
-              : 'up-to-date'
-            : prev.phase,
-          lastCheckedAt: res.lastCheck?.checkedAt || prev.lastCheckedAt,
-        }));
-      })
-      .catch(() => {
-        // non-fatal
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [isDesktop, authNeeded]);
-
-  useEffect(() => {
-    if (isDesktop || authNeeded || !settings) return;
-    if (settings.update?.autoCheck === false) return;
-    const startupTimer = window.setTimeout(() => {
-      void handleCheckUpdates(false);
-    }, 5000);
-    const periodicTimer = window.setInterval(() => {
-      void handleCheckUpdates(false);
-    }, 12 * 60 * 60 * 1000);
-    return () => {
-      window.clearTimeout(startupTimer);
-      window.clearInterval(periodicTimer);
-    };
-  }, [isDesktop, authNeeded, settings?.update?.autoCheck, handleCheckUpdates]);
-
   const handleStartUpdateDownload = useCallback(async () => {
-    const desktop = window.coodanceDesktop;
-    if (!desktop?.startUpdateDownload) return;
-    const next = await desktop.startUpdateDownload();
+    const next = await window.coodanceDesktop?.startUpdateDownload?.();
     if (next) setUpdateStatus(next);
   }, []);
 
   const handleCancelUpdateDownload = useCallback(async () => {
-    const desktop = window.coodanceDesktop;
-    if (!desktop?.cancelUpdateDownload) return;
-    const next = await desktop.cancelUpdateDownload();
+    const next = await window.coodanceDesktop?.cancelUpdateDownload?.();
     if (next) setUpdateStatus(next);
     notify('已取消更新下载（已保留断点缓存）', 'info');
   }, [notify]);
@@ -293,11 +257,6 @@ export const App: React.FC = () => {
       if (desktop?.isDesktop && desktop.skipUpdateVersion) {
         const next = await desktop.skipUpdateVersion(version);
         if (next) setUpdateStatus(next);
-        setSettings((prev) =>
-          prev
-            ? { ...prev, update: { ...(prev.update || FALLBACK_UPDATE_SETTINGS), skippedVersion: version } }
-            : prev,
-        );
       } else {
         const res = await apiRequest<{
           updateSettings: SettingsDto['update'];
@@ -310,7 +269,8 @@ export const App: React.FC = () => {
         setUpdateStatus((prev) => ({
           ...prev,
           checkResult:
-            res.lastCheck || (prev.checkResult ? { ...prev.checkResult, isSkipped: Boolean(version) } : null),
+            res.lastCheck ||
+            (prev.checkResult ? { ...prev.checkResult, isSkipped: Boolean(version) } : null),
         }));
       }
       notify(version ? `已跳过 v${version} 的更新提醒` : '已恢复版本更新提醒', 'info');
@@ -329,10 +289,7 @@ export const App: React.FC = () => {
       }
       const res = await apiRequest<{ results: UpdateMirrorTestResultDto[] }>(
         '/api/update/test-mirrors',
-        {
-          method: 'POST',
-          body: JSON.stringify(draft),
-        },
+        { method: 'POST', body: JSON.stringify(draft) },
       );
       return res.results;
     },
@@ -343,17 +300,58 @@ export const App: React.FC = () => {
     await window.coodanceDesktop?.revealDownloadedUpdate?.();
   }, []);
 
-  const loadProjectWorkspace = useCallback(async (slug: string) => {
-    const data = await apiRequest<ProjectWorkspaceDto>(`/api/projects/${encodeURIComponent(slug)}`);
-    setWorkspace(data);
+  const loadTemplates = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ templates: PipelineTemplateDto[] }>('/api/templates');
+      setTemplates(res.templates);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const workspaceLoadSeqRef = useRef(0);
+
+  const loadPipelineWorkspace = useCallback(async (slug: string, pipelineId: string) => {
+    const reqSeq = ++workspaceLoadSeqRef.current;
+    const data = await apiRequest<PipelineWorkspaceApiResponseDto>(
+      `/api/projects/${encodeURIComponent(slug)}/pipelines/${encodeURIComponent(pipelineId)}`,
+    );
+    if (reqSeq !== workspaceLoadSeqRef.current) {
+      return;
+    }
+    const assembled: ProjectWorkspaceDto = {
+      summary: data.projectSummary,
+      pipelineId: data.graph.id,
+      pipelineSummary: data.summary,
+      graph: data.graph,
+      state: data.state,
+      runs: data.runs,
+      validation: data.validation,
+      script: data.script,
+      editPlan: data.editPlan,
+      editPlanRaw: data.editPlanRaw,
+      timeline: data.timeline,
+      manifest: data.manifest,
+      subtitlesSrt: data.subtitlesSrt,
+      snapshots: data.snapshots,
+      renders: data.renders,
+    };
+    setWorkspace(assembled);
+    setProjects((prev) =>
+      prev.map((p) => (p.slug === data.projectSummary.slug ? data.projectSummary : p)),
+    );
   }, []);
 
   const loadAll = useCallback(
-    async (preferSlug?: string) => {
+    async (preferSlug?: string, preferPipelineId?: string) => {
       try {
-        const [setRes, projRes] = await Promise.all([
+        const [setRes, projRes, catRes, tplRes] = await Promise.all([
           apiRequest<{ settings: SettingsDto; ffmpeg: FfmpegHealthDto }>('/api/settings'),
           apiRequest<{ workspaceDir: string; projects: ProjectSummaryDto[] }>('/api/projects'),
+          apiRequest<{ categories: ModuleCategoryMetaDto[]; modules: NodeModuleMetaDto[] }>(
+            '/api/modules/catalog',
+          ),
+          apiRequest<{ templates: PipelineTemplateDto[] }>('/api/templates'),
         ]);
         setAuthNeeded(false);
         setSettings(setRes.settings);
@@ -362,18 +360,35 @@ export const App: React.FC = () => {
         setUiTheme(setRes.settings.uiTheme || 'dark');
         setWorkspaceDir(projRes.workspaceDir);
         setProjects(projRes.projects);
+        setCategories(catRes.categories);
+        setModules(catRes.modules);
+        setTemplates(tplRes.templates);
 
-        const nextSlug =
-          preferSlug && projRes.projects.some((p) => p.slug === preferSlug)
-            ? preferSlug
-            : activeSlug && projRes.projects.some((p) => p.slug === activeSlug)
-              ? activeSlug
-              : projRes.projects[0]?.slug || null;
+        const nextProj =
+          (preferSlug && projRes.projects.find((p) => p.slug === preferSlug)) ||
+          (activeSlug && projRes.projects.find((p) => p.slug === activeSlug)) ||
+          projRes.projects[0] ||
+          null;
 
-        setActiveSlug(nextSlug);
-        if (nextSlug) {
-          await loadProjectWorkspace(nextSlug);
+        if (nextProj) {
+          const nextPid =
+            (preferPipelineId &&
+              nextProj.pipelines.some((pl) => pl.id === preferPipelineId) &&
+              preferPipelineId) ||
+            (nextProj.slug === activeSlug &&
+              activePipelineId &&
+              nextProj.pipelines.some((pl) => pl.id === activePipelineId) &&
+              activePipelineId) ||
+            nextProj.defaultPipelineId ||
+            nextProj.pipelines[0]?.id ||
+            'default';
+
+          setActiveSlug(nextProj.slug);
+          setActivePipelineId(nextPid);
+          await loadPipelineWorkspace(nextProj.slug, nextPid);
         } else {
+          setActiveSlug(null);
+          setActivePipelineId(null);
           setWorkspace(null);
         }
       } catch (err) {
@@ -385,13 +400,21 @@ export const App: React.FC = () => {
         }
       }
     },
-    [activeSlug, loadProjectWorkspace, notify],
+    [activeSlug, activePipelineId, loadPipelineWorkspace, notify],
   );
 
   useEffect(() => {
     void loadAll();
   }, []);
 
+  const activeSlugRef = useRef(activeSlug);
+  const activePipelineIdRef = useRef(activePipelineId);
+  useEffect(() => {
+    activeSlugRef.current = activeSlug;
+    activePipelineIdRef.current = activePipelineId;
+  }, [activeSlug, activePipelineId]);
+
+  // Real-time WebSocket subscriptions for multi-pipeline concurrent runs & file hot-reloads
   useEffect(() => {
     if (authNeeded) return;
     return connectStudioWs(
@@ -407,31 +430,161 @@ export const App: React.FC = () => {
         }
       },
       (fileEv) => {
-        if (fileEv.projectSlug === activeSlug) {
+        const curSlug = activeSlugRef.current;
+        const curPid = activePipelineIdRef.current;
+        if (curPid && shouldReloadWorkspaceForFileEvent(fileEv, curSlug, curPid)) {
           setLastHotReload(`${fileEv.relativePath} · ${new Date().toLocaleTimeString()}`);
-          void loadProjectWorkspace(fileEv.projectSlug);
+          void loadPipelineWorkspace(fileEv.projectSlug, curPid);
+        }
+      },
+      (plEv) => {
+        setPipelineEvents((prev) => [...prev.slice(-150), plEv]);
+
+        // Update project sidebar pipeline live status badges across ALL concurrent pipelines
+        setProjects((prev) =>
+          prev.map((proj) => {
+            if (proj.slug !== plEv.projectSlug) return proj;
+            return {
+              ...proj,
+              pipelines: proj.pipelines.map((pl) => {
+                if (pl.id !== plEv.pipelineId) return pl;
+                let nextStatus = pl.status;
+                let nextActiveRunId = pl.activeRunId;
+                if (plEv.type === 'run-started' || plEv.type === 'node-started') {
+                  nextStatus = 'running';
+                  nextActiveRunId = plEv.runId;
+                } else if (plEv.type === 'node-waiting-review') {
+                  nextStatus = 'waiting_review';
+                  nextActiveRunId = plEv.runId;
+                } else if (plEv.type === 'run-completed') {
+                  nextStatus = 'succeeded';
+                  nextActiveRunId = undefined;
+                } else if (plEv.type === 'run-failed') {
+                  nextStatus = 'failed';
+                  nextActiveRunId = undefined;
+                } else if (plEv.type === 'run-cancelled') {
+                  nextStatus = 'cancelled';
+                  nextActiveRunId = undefined;
+                }
+                return { ...pl, status: nextStatus, activeRunId: nextActiveRunId };
+              }),
+            };
+          }),
+        );
+
+        // Live node-level state patch on active canvas
+        if (plEv.projectSlug === activeSlugRef.current && plEv.pipelineId === activePipelineIdRef.current) {
+          setWorkspace((prev) => {
+            if (!prev || !prev.state) return prev;
+            const nextNodeStates = { ...prev.state.nodeStates };
+            if (plEv.nodeId) {
+              const currNode = nextNodeStates[plEv.nodeId] || {
+                nodeId: plEv.nodeId,
+                status: 'idle',
+              };
+              const nextError =
+                plEv.type === 'node-failed'
+                  ? plEv.message
+                  : plEv.type === 'node-started' ||
+                      plEv.type === 'node-succeeded' ||
+                      plEv.type === 'node-skipped' ||
+                      plEv.type === 'node-waiting-review'
+                    ? undefined
+                    : currNode.error;
+              nextNodeStates[plEv.nodeId] = {
+                ...currNode,
+                status: (plEv.status as typeof currNode.status) || currNode.status,
+                progress: plEv.progress ?? currNode.progress,
+                message: plEv.message || currNode.message,
+                error: nextError,
+                pausePhase: plEv.pausePhase ?? (plEv.type === 'node-waiting-review' ? currNode.pausePhase : undefined),
+                outputs: plEv.outputs ?? currNode.outputs,
+              };
+            }
+
+            let nextPipelineStatus = prev.state.status;
+            let nextPausedNode = prev.state.pausedNodeId;
+            if (plEv.type === 'run-started') {
+              nextPipelineStatus = 'running';
+              nextPausedNode = undefined;
+            } else if (plEv.type === 'node-waiting-review') {
+              nextPipelineStatus = 'waiting_review';
+              nextPausedNode = plEv.nodeId;
+            } else if (plEv.type === 'run-completed') {
+              nextPipelineStatus = 'succeeded';
+              nextPausedNode = undefined;
+            } else if (plEv.type === 'run-failed') {
+              nextPipelineStatus = 'failed';
+              nextPausedNode = undefined;
+            } else if (plEv.type === 'run-cancelled') {
+              nextPipelineStatus = 'cancelled';
+              nextPausedNode = undefined;
+            }
+
+            return {
+              ...prev,
+              state: {
+                ...prev.state,
+                status: nextPipelineStatus,
+                activeRunId:
+                  nextPipelineStatus === 'running' || nextPipelineStatus === 'waiting_review'
+                    ? plEv.runId
+                    : undefined,
+                lastRunId: plEv.runId,
+                pausedNodeId: nextPausedNode,
+                pausePhase:
+                  nextPipelineStatus === 'waiting_review'
+                    ? plEv.pausePhase ?? prev.state.pausePhase
+                    : undefined,
+                nodeStates: nextNodeStates,
+              },
+            };
+          });
+
+          if (
+            plEv.type === 'run-completed' ||
+            plEv.type === 'run-failed' ||
+            plEv.type === 'run-cancelled' ||
+            plEv.type === 'node-waiting-review'
+          ) {
+            void loadPipelineWorkspace(plEv.projectSlug, plEv.pipelineId);
+          }
         }
       },
     );
-  }, [activeSlug, authNeeded, loadProjectWorkspace]);
+  }, [authNeeded, loadPipelineWorkspace]);
 
-  const handleSelectProject = async (slug: string) => {
+  const handleSelectProject = async (slug: string, pipelineId?: string) => {
+    const targetProj = projects.find((p) => p.slug === slug);
+    const nextPid =
+      pipelineId ||
+      (slug === activeSlug && activePipelineId) ||
+      targetProj?.defaultPipelineId ||
+      targetProj?.pipelines[0]?.id ||
+      'default';
     setActiveSlug(slug);
-    await loadProjectWorkspace(slug);
+    setActivePipelineId(nextPid);
+    await loadPipelineWorkspace(slug, nextPid);
   };
 
   const handleCreateProject = async (payload: {
     slug: string;
     title: string;
     theme: 'obsidian-studio' | 'ivory-editorial' | 'cyber-emerald';
+    templateId: string;
   }) => {
-    const res = await apiRequest<{ project: ProjectSummaryDto }>('/api/projects', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    await loadAll(res.project.slug);
-    setActiveTab('script');
-    notify(`✔ 已创建工程: ${res.project.slug}`, 'success');
+    try {
+      const res = await apiRequest<{ project: ProjectSummaryDto }>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await loadAll(res.project.slug, res.project.defaultPipelineId);
+      setActiveTab('pipeline');
+      notify(`✔ 已创建多流水线工程: ${res.project.slug}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+      throw err;
+    }
   };
 
   const handleCreateDemo = async () => {
@@ -441,9 +594,12 @@ export const App: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ demo: true, slug: 'demo-coodance-launch' }),
       });
-      await loadAll(res.project.slug);
-      setActiveTab('storyboard');
-      notify('✔ 10 镜官方宣传示例工程已就绪（含豆包 2.0 真人配音），可直接点击播放或渲染！', 'success');
+      await loadAll(res.project.slug, res.project.defaultPipelineId);
+      setActiveTab('pipeline');
+      notify(
+        '✔ 10 镜官方宣传示例已加载至经典四步流水线画布，可展开 5 轨工作台预览或直接渲染！',
+        'success',
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -452,21 +608,104 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteProject = async (slug: string) => {
-    await apiRequest(`/api/projects/${encodeURIComponent(slug)}`, { method: 'DELETE' });
-    await loadAll();
-    notify(`已删除工程: ${slug}`, 'info');
+    try {
+      await apiRequest(`/api/projects/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      await loadAll();
+      notify(`已删除工程: ${slug}`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleInstantiatePipeline = async (payload: {
+    templateId?: string;
+    blank?: boolean;
+    dsl?: string;
+    name: string;
+  }) => {
+    if (!activeSlug) return;
+    try {
+      const res = await apiRequest<{ pipeline: PipelineGraphDto; project: ProjectSummaryDto }>(
+        `/api/projects/${encodeURIComponent(activeSlug)}/pipelines`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      await loadAll(activeSlug, res.pipeline.id);
+      setActiveTab('pipeline');
+      notify(`✔ 已新增流水线: ${res.pipeline.name}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+      throw err;
+    }
+  };
+
+  const handleDuplicatePipeline = async (slug: string, pipelineId: string) => {
+    try {
+      const res = await apiRequest<{ pipeline: PipelineGraphDto }>(
+        `/api/projects/${encodeURIComponent(slug)}/pipelines/${encodeURIComponent(pipelineId)}/duplicate`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      await loadAll(slug, res.pipeline.id);
+      notify(`✔ 已复制流水线: ${res.pipeline.name}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeletePipeline = async (slug: string, pipelineId: string) => {
+    try {
+      await apiRequest(
+        `/api/projects/${encodeURIComponent(slug)}/pipelines/${encodeURIComponent(pipelineId)}`,
+        { method: 'DELETE' },
+      );
+      await loadAll(slug);
+      notify(`已删除流水线: ${pipelineId}`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleImportDslAsTemplate = async (dslJson: string, name?: string) => {
+    try {
+      await apiRequest('/api/templates/import-dsl', {
+        method: 'POST',
+        body: JSON.stringify({ dsl: dslJson, name }),
+      });
+      await loadTemplates();
+      notify('✔ 已导入 DSL 到全局模板库', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+      throw err;
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (templateId: string) => {
+    try {
+      await apiRequest(`/api/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' });
+      await loadTemplates();
+      notify('已删除自定义模板', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
   };
 
   const handleSaveSettings = async (next: SettingsDto) => {
-    const res = await apiRequest<{ settings: SettingsDto; ffmpeg: FfmpegHealthDto }>('/api/settings', {
-      method: 'PUT',
-      body: JSON.stringify(next),
-    });
-    setSettings(res.settings);
-    setFfmpeg(res.ffmpeg);
-    setWorkspaceDir(res.settings.workspaceDir);
-    await loadAll();
-    notify('✔ 设置已保存', 'success');
+    try {
+      const res = await apiRequest<{ settings: SettingsDto; ffmpeg: FfmpegHealthDto }>(
+        '/api/settings',
+        { method: 'PUT', body: JSON.stringify(next) },
+      );
+      setSettings(res.settings);
+      setFfmpeg(res.ffmpeg);
+      setWorkspaceDir(res.settings.workspaceDir);
+      await loadAll();
+      notify('✔ 设置已保存', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+      throw err;
+    }
   };
 
   const handleQuickSnapshot = async () => {
@@ -474,15 +713,31 @@ export const App: React.FC = () => {
     try {
       const res = await apiRequest<{ snapshot: { tag: string } }>(
         `/api/projects/${encodeURIComponent(activeSlug)}/snapshots`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ note: 'Quick studio snapshot' }),
-        },
+        { method: 'POST', body: JSON.stringify({ note: 'Quick studio snapshot' }) },
       );
-      await loadProjectWorkspace(activeSlug);
-      notify(`✔ 已生成快照标签 ${res.snapshot.tag}`, 'success');
+      if (activePipelineId) {
+        await loadPipelineWorkspace(activeSlug, activePipelineId);
+      }
+      notify(`✔ 已生成工程快照 ${res.snapshot.tag}`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleApproveReviewFromWorkbench = async (): Promise<boolean> => {
+    if (!activeSlug || !activePipelineId || !workspace?.state) return false;
+    const runId = workspace.state.activeRunId || workspace.state.lastRunId;
+    if (!runId) return false;
+    try {
+      await apiRequest(
+        `/api/projects/${encodeURIComponent(activeSlug)}/pipelines/${encodeURIComponent(activePipelineId)}/runs/${encodeURIComponent(runId)}/resume`,
+        { method: 'POST' },
+      );
+      notify('✔ 人工审校已通过，流水线继续向下游执行', 'success');
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+      return false;
     }
   };
 
@@ -536,19 +791,13 @@ export const App: React.FC = () => {
                 <h2 className="m-0 text-[14px] font-semibold text-text-primary">
                   CooDance Web 访问认证
                 </h2>
-                <div className="text-[11.5px] text-text-muted mt-0.5">
-                  自托管访问口令保护
-                </div>
+                <div className="text-[11.5px] text-text-muted mt-0.5">自托管访问口令保护</div>
               </div>
-            </div>
-            <div className="text-[12px] text-text-secondary leading-relaxed">
-              当前自托管服务启用了访问口令保护，请输入{' '}
-              <code className="font-mono text-text-primary">COODANCE_ACCESS_TOKEN</code>。
             </div>
             <StudioInput
               type="password"
               mono
-              placeholder="输入访问口令..."
+              placeholder="输入 COODANCE_ACCESS_TOKEN..."
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
             />
@@ -572,7 +821,7 @@ export const App: React.FC = () => {
   return (
     <StudioTooltipProvider>
       <div className={shellClasses}>
-        {/* 44px Precision Topbar */}
+        {/* Top Precision Title Bar */}
         <StudioTitleBar
           lang={lang}
           uiTheme={uiTheme}
@@ -581,6 +830,7 @@ export const App: React.FC = () => {
           windowState={windowState}
           updateStatus={updateStatus}
           onSelectTab={setActiveTab}
+          onOpenTemplates={() => setShowTemplates(true)}
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onOpenAgentHub={() => setShowAgentHub(true)}
           onOpenUpdateModal={openUpdateCenter}
@@ -594,20 +844,25 @@ export const App: React.FC = () => {
           onWindowStateChange={setWindowState}
         />
 
-        {/* Edge-to-Edge Resizable Main Body: Project Sidebar (248px) + Stage */}
+        {/* Main Resizable Shell: Left Multi-Pipeline Sidebar + Main Stage */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
           <Group orientation="horizontal" className="flex-1 min-h-0">
-            <Panel defaultSize="248px" minSize="200px" maxSize="360px">
+            <Panel defaultSize="264px" minSize="210px" maxSize="380px">
               <ProjectSidebar
                 lang={lang}
                 workspaceDir={workspaceDir}
                 projects={projects}
+                templates={templates}
                 activeSlug={activeSlug}
+                activePipelineId={activePipelineId}
                 busyDemo={busyDemo}
-                onSelectProject={(slug) => void handleSelectProject(slug)}
+                onSelectProject={(slug, pid) => void handleSelectProject(slug, pid)}
                 onCreateProject={handleCreateProject}
                 onCreateDemo={handleCreateDemo}
                 onDeleteProject={handleDeleteProject}
+                onOpenNewPipelineModal={() => setShowTemplates(true)}
+                onDuplicatePipeline={handleDuplicatePipeline}
+                onDeletePipeline={handleDeletePipeline}
                 onChangeWorkspaceDir={async (dir) => {
                   if (settings) {
                     await handleSaveSettings({ ...settings, workspaceDir: dir });
@@ -625,9 +880,11 @@ export const App: React.FC = () => {
                   <div className="flex items-center gap-3 px-3.5 h-8 bg-panel border-b border-border-subtle shrink-0 text-[11.5px]">
                     <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
                     <span className="font-mono text-[10.5px] font-semibold uppercase text-accent">
-                      {liveProgress.kind}
+                      {liveProgress.pipelineId
+                        ? `${liveProgress.pipelineId}:${liveProgress.nodeId || liveProgress.kind}`
+                        : liveProgress.kind}
                     </span>
-                    <div className="w-[160px] h-1 rounded-full bg-hover overflow-hidden shrink-0">
+                    <div className="w-[150px] h-1 rounded-full bg-hover overflow-hidden shrink-0">
                       <div
                         className="h-full bg-accent transition-all duration-150"
                         style={{ width: `${Math.round(liveProgress.progress * 100)}%` }}
@@ -637,7 +894,7 @@ export const App: React.FC = () => {
                   </div>
                 ) : null}
 
-                {/* 32px Precision Project Status Bar */}
+                {/* Project & Active Pipeline Context Strip */}
                 {workspace ? (
                   <div className="flex items-center justify-between gap-3 px-3.5 h-8 bg-panel/75 border-b border-border-subtle text-[11.5px] shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
@@ -645,8 +902,10 @@ export const App: React.FC = () => {
                       <span className="font-semibold text-text-primary truncate">
                         {workspace.summary.title}
                       </span>
-                      <span className="font-mono text-[11px] text-text-muted truncate hidden md:inline">
-                        {workspace.summary.path}
+                      <span className="text-text-muted">/</span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-accent truncate">
+                        <Workflow size={11} />
+                        <span>{workspace.graph?.name || workspace.pipelineId}</span>
                       </span>
                       {window.coodanceDesktop?.isDesktop ? (
                         <Button
@@ -656,7 +915,7 @@ export const App: React.FC = () => {
                           className="h-5 px-1.5 text-[10.5px]"
                         >
                           <FolderOpen size={11} />
-                          <span>{lang === 'zh-CN' ? '打开目录' : 'Reveal'}</span>
+                          <span>{lang === 'zh-CN' ? '目录' : 'Reveal'}</span>
                         </Button>
                       ) : null}
                     </div>
@@ -670,18 +929,18 @@ export const App: React.FC = () => {
                         {lastHotReload
                           ? `${lang === 'zh-CN' ? '热更新' : 'Sync'}: ${lastHotReload}`
                           : lang === 'zh-CN'
-                            ? '磁盘双向监听中'
-                            : 'Disk watch active'}
+                            ? '多流水线磁盘监听中'
+                            : 'Multi-pipeline watch active'}
                       </span>
                     </div>
                   </div>
                 ) : null}
 
-                {/* Active Stage View or Clean Welcome State */}
-                {!workspace ? (
+                {/* Active Stage View or Welcome State */}
+                {!workspace || !workspace.graph || !workspace.state ? (
                   <div className="flex-1 flex flex-col items-center justify-center gap-4 p-10 text-center">
                     <BrandMark size="lg" />
-                    <div className="flex flex-col gap-1.5 max-w-[500px]">
+                    <div className="flex flex-col gap-1.5 max-w-[520px]">
                       <h2 className="m-0 text-[20px] font-bold tracking-[-0.025em] text-text-primary">
                         {t(lang, 'emptyTitle')}
                       </h2>
@@ -703,14 +962,66 @@ export const App: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    {activeTab === 'script' && settings ? (
-                      <ScriptTtsView
+                    {activeTab === 'pipeline' ? (
+                      <PipelineCanvasView
                         lang={lang}
-                        uiTheme={uiTheme}
-                        workspace={workspace}
-                        settings={settings}
+                        projectSlug={workspace.summary.slug}
+                        pipelineId={workspace.pipelineId}
+                        graph={workspace.graph}
+                        state={workspace.state}
+                        runs={workspace.runs || []}
+                        validation={workspace.validation || null}
+                        categories={categories}
+                        modules={modules}
+                        siblingPipelines={workspace.summary.pipelines || []}
+                        liveEvents={pipelineEvents}
+                        onGraphSaved={(nextGraph: PipelineGraphDto, nextValidation: GraphValidationResultDto) => {
+                          setWorkspace((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  graph: nextGraph,
+                                  validation: nextValidation,
+                                  pipelineSummary: prev.pipelineSummary
+                                    ? {
+                                        ...prev.pipelineSummary,
+                                        name: nextGraph.name,
+                                        description: nextGraph.description,
+                                        nodeCount: nextGraph.nodes.length,
+                                        edgeCount: nextGraph.edges.length,
+                                        updatedAt: nextGraph.updatedAt,
+                                      }
+                                    : prev.pipelineSummary,
+                                }
+                              : prev,
+                          );
+                          setProjects((prev) =>
+                            prev.map((proj) => {
+                              if (proj.slug !== workspace.summary.slug) return proj;
+                              return {
+                                ...proj,
+                                pipelines: proj.pipelines.map((pl) =>
+                                  pl.id === nextGraph.id
+                                    ? {
+                                        ...pl,
+                                        name: nextGraph.name,
+                                        description: nextGraph.description,
+                                        nodeCount: nextGraph.nodes.length,
+                                        edgeCount: nextGraph.edges.length,
+                                        updatedAt: nextGraph.updatedAt,
+                                      }
+                                    : pl,
+                                ),
+                              };
+                            }),
+                          );
+                        }}
                         onRefresh={async () => {
-                          await loadAll(workspace.summary.slug);
+                          await loadPipelineWorkspace(workspace.summary.slug, workspace.pipelineId);
+                        }}
+                        onTemplatesChanged={loadTemplates}
+                        onOpenWorkbench={(nodeId, kind, label) => {
+                          setActiveWorkbench({ nodeId, kind, label });
                         }}
                         onNotify={notify}
                       />
@@ -721,27 +1032,22 @@ export const App: React.FC = () => {
                         lang={lang}
                         workspace={workspace}
                         onRefresh={async () => {
-                          await loadAll(workspace.summary.slug);
+                          await loadPipelineWorkspace(workspace.summary.slug, workspace.pipelineId);
                         }}
                         onNotify={notify}
                         onPickVideoTrim={(assetPath, trimStartSec) => {
                           setPendingTrimPick({ assetPath, trimStartSec });
-                          setActiveTab('storyboard');
+                          const sbNode = workspace.graph?.nodes.find(
+                            (n) => n.type === 'editor.storyboard-edit',
+                          );
+                          setActiveWorkbench({
+                            nodeId: sbNode?.id || 'storyboard_edit',
+                            kind: 'storyboard',
+                            label:
+                              sbNode?.label ||
+                              (lang === 'zh-CN' ? '分镜校验与 5 轨精剪工作台' : 'Storyboard Studio'),
+                          });
                         }}
-                      />
-                    ) : null}
-
-                    {activeTab === 'storyboard' ? (
-                      <StoryboardStudioView
-                        lang={lang}
-                        uiTheme={uiTheme}
-                        workspace={workspace}
-                        onRefresh={async () => {
-                          await loadAll(workspace.summary.slug);
-                        }}
-                        onNotify={notify}
-                        pendingTrimPick={pendingTrimPick}
-                        onConsumedTrimPick={() => setPendingTrimPick(null)}
                       />
                     ) : null}
 
@@ -752,7 +1058,7 @@ export const App: React.FC = () => {
                         workspace={workspace}
                         renderLogs={renderLogs}
                         onRefresh={async () => {
-                          await loadAll(workspace.summary.slug);
+                          await loadPipelineWorkspace(workspace.summary.slug, workspace.pipelineId);
                         }}
                         onNotify={notify}
                       />
@@ -764,14 +1070,64 @@ export const App: React.FC = () => {
           </Group>
         </div>
 
-        {/* Bottom-Right Floating Toast Notification */}
+        {/* Fullscreen Expandable Visual Node Workbench Overlay */}
+        {activeWorkbench && workspace && settings ? (
+          <NodeWorkbenchModal
+            open
+            lang={lang}
+            uiTheme={uiTheme}
+            workbenchKind={activeWorkbench.kind}
+            nodeLabel={activeWorkbench.label}
+            isWaitingReview={
+              workspace.state?.status === 'waiting_review' &&
+              workspace.state?.pausedNodeId === activeWorkbench.nodeId
+            }
+            workspace={workspace}
+            settings={settings}
+            renderLogs={renderLogs}
+            pendingTrimPick={pendingTrimPick}
+            onConsumedTrimPick={() => setPendingTrimPick(null)}
+            onPickVideoTrim={(assetPath, trimStartSec) => {
+              setPendingTrimPick({ assetPath, trimStartSec });
+              const sbNode = workspace.graph?.nodes.find(
+                (n) => n.type === 'editor.storyboard-edit',
+              );
+              setActiveWorkbench({
+                nodeId: sbNode?.id || 'storyboard_edit',
+                kind: 'storyboard',
+                label:
+                  sbNode?.label ||
+                  (lang === 'zh-CN' ? '分镜校验与 5 轨精剪工作台' : 'Storyboard Studio'),
+              });
+            }}
+            onRefresh={async () => {
+              await loadPipelineWorkspace(workspace.summary.slug, workspace.pipelineId);
+            }}
+            onNotify={notify}
+            onClose={() => setActiveWorkbench(null)}
+            onApproveAndResume={handleApproveReviewFromWorkbench}
+          />
+        ) : null}
+
+        {/* Pipeline Template Gallery & DSL Import Modal */}
+        <TemplateGalleryModal
+          open={showTemplates}
+          lang={lang}
+          templates={templates}
+          activeProjectSlug={activeSlug}
+          onClose={() => setShowTemplates(false)}
+          onInstantiateTemplate={handleInstantiatePipeline}
+          onImportDslAsTemplate={handleImportDslAsTemplate}
+          onDeleteCustomTemplate={handleDeleteCustomTemplate}
+        />
+
+        {/* Floating Toast */}
         {toast ? (
           <div
             role="status"
             className={cn(
               'fixed bottom-4 right-4 z-[120] max-w-[420px] px-3.5 py-2.5 rounded-[8px]',
-              'bg-elevated border border-border-strong shadow-studio-lg text-[12px] text-text-primary',
-              'border-l-2',
+              'bg-elevated border border-border-strong shadow-studio-lg text-[12px] text-text-primary border-l-2',
               toast.level === 'error'
                 ? 'border-l-danger'
                 : toast.level === 'success'
@@ -783,7 +1139,7 @@ export const App: React.FC = () => {
           </div>
         ) : null}
 
-        {/* Global Command Palette (Cmd+K / Ctrl+K) */}
+        {/* Command Palette */}
         <CommandPalette
           open={showCommandPalette}
           onOpenChange={setShowCommandPalette}
@@ -794,6 +1150,7 @@ export const App: React.FC = () => {
           onSelectTab={setActiveTab}
           onSelectProject={(slug) => void handleSelectProject(slug)}
           onQuickSnapshot={() => void handleQuickSnapshot()}
+          onOpenTemplates={() => setShowTemplates(true)}
           onOpenSettings={() => {
             setSettingsFocusSection('general');
             setShowSettings(true);
@@ -819,7 +1176,7 @@ export const App: React.FC = () => {
           />
         ) : null}
 
-        {/* Software Update Center Modal */}
+        {/* Software Update Modal */}
         {showUpdateModal ? (
           <UpdateModal
             lang={lang}
@@ -843,13 +1200,14 @@ export const App: React.FC = () => {
           />
         ) : null}
 
-        {/* External AI Agent Hub Modal */}
+        {/* Agent Hub Modal */}
         {showAgentHub && settings ? (
           <AgentHubModal
             lang={lang}
             uiTheme={uiTheme}
             settings={settings}
             activeProjectSlug={activeSlug}
+            activePipelineId={activePipelineId}
             onClose={() => setShowAgentHub(false)}
             onSaveSettings={handleSaveSettings}
             onNotify={notify}

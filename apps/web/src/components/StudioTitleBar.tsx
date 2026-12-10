@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   Languages,
+  Layers,
   Loader2,
   Maximize2,
   Minimize2,
@@ -36,7 +37,7 @@ import { UiLang, t } from '../i18n';
 import { BrandMark } from './BrandMark';
 import { Button, StudioTooltip, cn } from './ui';
 
-export type StageTab = 'script' | 'assets' | 'storyboard' | 'render';
+export type StageTab = 'pipeline' | 'assets' | 'render';
 
 interface StudioTitleBarProps {
   lang: UiLang;
@@ -46,6 +47,7 @@ interface StudioTitleBarProps {
   windowState: DesktopWindowStateDto;
   updateStatus: DesktopUpdateStatusDto;
   onSelectTab: (tab: StageTab) => void;
+  onOpenTemplates: () => void;
   onOpenCommandPalette: () => void;
   onOpenAgentHub: () => void;
   onOpenUpdateModal: () => void;
@@ -185,6 +187,7 @@ export const StudioTitleBar: React.FC<StudioTitleBarProps> = ({
   windowState,
   updateStatus,
   onSelectTab,
+  onOpenTemplates,
   onOpenCommandPalette,
   onOpenAgentHub,
   onOpenUpdateModal,
@@ -528,10 +531,9 @@ export const StudioTitleBar: React.FC<StudioTitleBarProps> = ({
       >
         {(
           [
-            { id: 'script', num: '01', label: t(lang, 'tabScript') },
+            { id: 'pipeline', num: '01', label: t(lang, 'tabPipeline') },
             { id: 'assets', num: '02', label: t(lang, 'tabAssets') },
-            { id: 'storyboard', num: '03', label: t(lang, 'tabStoryboard') },
-            { id: 'render', num: '04', label: t(lang, 'tabRender') },
+            { id: 'render', num: '03', label: t(lang, 'tabRender') },
           ] as const
         ).map((item) => {
           const isActive = activeTab === item.id;
@@ -621,6 +623,18 @@ export const StudioTitleBar: React.FC<StudioTitleBarProps> = ({
                 {isMac ? '⌘K' : 'Ctrl K'}
               </kbd>
             </button>
+          </StudioTooltip>
+
+          <StudioTooltip content={t(lang, 'templates')}>
+            <Button
+              id="btn-open-templates"
+              size="sm"
+              variant="default"
+              onClick={onOpenTemplates}
+            >
+              <Layers size={13} className="text-accent" />
+              <span>{t(lang, 'templates')}</span>
+            </Button>
           </StudioTooltip>
 
           <StudioTooltip content={t(lang, 'agentHub')}>
